@@ -346,8 +346,8 @@ mod caching {
                 .unwrap();
             let grid = |row: f32| Style {
                 display: Display::Grid,
-                grid_template_columns: vec![length(300.0)],
-                grid_template_rows: vec![length(row)],
+                grid_template_columns: vec![length(300.0)].into(),
+                grid_template_rows: vec![length(row)].into(),
                 ..Default::default()
             };
             let root = tree.new_with_children(grid(if warm { 200.0 } else { 100.0 }), &[item]).unwrap();
