@@ -23,8 +23,7 @@ use implicit_grid::compute_grid_size_estimate;
 use placement::{ItemPlacement, place_grid_items};
 use subgrid::{Nest, SubgridAttachment, SubgridItem, automatic_subgrid_span, subgridded_axes};
 use track_sizing::{
-    compute_alignment_gutter_adjustment, determine_if_item_crosses_flexible_or_intrinsic_tracks,
-    resolve_item_track_indexes, track_sizing_algorithm,
+    determine_if_item_crosses_flexible_or_intrinsic_tracks, resolve_item_track_indexes, track_sizing_algorithm,
 };
 use types::{CellOccupancyMatrix, GridAreasMap, GridTrack, NamedLineResolver};
 

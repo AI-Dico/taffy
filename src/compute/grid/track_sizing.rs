@@ -262,7 +262,7 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
     axis_min_size: Option<f32>,
     axis_max_size: Option<f32>,
     axis_alignment: AlignContent,
-    other_axis_alignment: AlignContent,
+    other_axis_alignment: impl Into<Option<AlignContent>>,
     available_grid_space: Size<AvailableSpace>,
     inner_node_size: Size<Option<f32>>,
     axis_tracks: &mut [GridTrack],
@@ -305,16 +305,15 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
 
     // Compute an additional amount to add to each spanned gutter when computing item's estimated size in the
     // in the opposite axis based on the alignment, container size, and estimated track sizes in that axis
-    let gutter_alignment_adjustment = compute_alignment_gutter_adjustment(
-        other_axis_alignment,
-        inner_node_size.get(axis.other()),
-        |track, basis| get_track_size_estimate(track, basis, tree),
-        other_axis_tracks,
-    );
-    if other_axis_tracks.len() > 3 {
-        let len = other_axis_tracks.len();
-        let inner_gutter_tracks = other_axis_tracks[2..len].iter_mut().step_by(2);
-        for track in inner_gutter_tracks {
+    // A nest may already have distributed the final free space. Don't overwrite it with an estimate.
+    if let Some(alignment) = other_axis_alignment.into().filter(|_| other_axis_tracks.len() > 3) {
+        let gutter_alignment_adjustment = compute_alignment_gutter_adjustment(
+            alignment,
+            inner_node_size.get(axis.other()),
+            |track, basis| get_track_size_estimate(track, basis, tree),
+            other_axis_tracks,
+        );
+        for track in other_axis_tracks[2..].iter_mut().step_by(2) {
             track.content_alignment_adjustment = gutter_alignment_adjustment;
         }
     }

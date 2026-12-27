@@ -5,9 +5,10 @@ use super::types::{
     GridItem, GridTrack, LiftedItem, NamedLineResolver, OriginZeroLine, SubgridLines, fixed_subgrid_line_count,
 };
 use super::{
-    GridContainerConstants, PlacedGrid, compute_alignment_gutter_adjustment, compute_container_constants,
-    compute_explicit_track_counts, place_grid, update_item_contributions,
+    GridContainerConstants, PlacedGrid, compute_container_constants, compute_explicit_track_counts, place_grid,
+    update_item_contributions,
 };
+use crate::compute::common::alignment::{apply_alignment_fallback, compute_alignment_offset};
 use crate::geometry::{AbstractAxis, InBothAbsAxis, Line, Size};
 use crate::style::{
     AlignContent, AvailableSpace, CalcHandle, Contain, GenericGridLineNameComponent, GenericGridTemplate,
@@ -112,6 +113,16 @@ pub(super) fn automatic_subgrid_span<TrackList, Names, NameSets: ExactSizeIterat
 /// Both axes, in the order that they are sized
 const AXES: [AbstractAxis; 2] = [AbstractAxis::Inline, AbstractAxis::Block];
 
+/// Limit retained tracks and gutters across both axes, not just each grid's span. Once a grid won't fit,
+/// it and the rest in breadth-first order remain ordinary grid items (subgrid behaves as `none`).
+/// Placement may temporarily need one more grid to discover its implicit tracks.
+const MAX_NEST_TRACK_SLOTS: usize = 262_144;
+
+/// Count gutters too, since they occupy the same storage as tracks.
+fn track_slots<S: CheapCloneStr>(grid: &PlacedGrid<S>) -> usize {
+    grid.columns.len() + grid.rows.len()
+}
+
 /// A subgrid somewhere below the outermost grid of a nest
 struct NestedSubgrid<S: CheapCloneStr> {
     /// The subgrid's node
@@ -174,8 +185,6 @@ pub(super) struct Nest<S: CheapCloneStr> {
     finalized_for: Size<Option<f32>>,
     /// Whether the grids' `nest_items` have been collected
     has_collected_items: bool,
-    /// Set while subgrids are being placed again
-    is_placing: bool,
 }
 
 impl<S: CheapCloneStr> Nest<S> {
@@ -187,13 +196,14 @@ impl<S: CheapCloneStr> Nest<S> {
         top_constants: &GridContainerConstants,
     ) -> Self {
         let mut subgrids = Vec::new();
-        collect_children(tree, top_node, None, top, top_constants, &mut subgrids);
+        let mut remaining = MAX_NEST_TRACK_SLOTS;
+        collect_children(tree, top_node, None, top, top_constants, &mut subgrids, &mut remaining);
         let mut index = 0;
         while index < subgrids.len() {
             let mut children = Vec::new();
             let first_child = subgrids.len();
             let NestedSubgrid { node, grid, constants, .. } = &mut subgrids[index];
-            collect_children(tree, *node, Some((index, first_child)), grid, constants, &mut children);
+            collect_children(tree, *node, Some((index, first_child)), grid, constants, &mut children, &mut remaining);
             subgrids.append(&mut children);
             index += 1;
         }
@@ -211,7 +221,6 @@ impl<S: CheapCloneStr> Nest<S> {
             is_sized: Size { width: false, height: false },
             finalized_for: Size::NONE,
             has_collected_items: false,
-            is_placing: false,
         }
     }
 
@@ -258,8 +267,18 @@ impl<S: CheapCloneStr> Nest<S> {
         self.finalized_for.set(axis, top_content_box_size);
         self.is_sized.set(axis, true);
         distribute_free_space(top, axis, top_constants, top_content_box_size);
-        for index in 0..self.subgrids.len() {
-            self.finalize_subgrid(tree, top, index, axis);
+        // Parents precede their children in breadth-first order. Batch changes before sizing each level.
+        let mut start = 0;
+        while start < self.subgrids.len() {
+            let mut end = start + 1;
+            while end < self.subgrids.len() && self.subgrids[end].parent.is_none_or(|parent| parent < start) {
+                end += 1;
+            }
+            self.update_auto_repetitions(tree, top, start..end, axis);
+            for index in start..end.min(self.subgrids.len()) {
+                self.finalize_subgrid(tree, top, index, axis);
+            }
+            start = end;
         }
         // The rows were sized for the previous column widths
         if axis == AbstractAxis::Inline {
@@ -484,11 +503,13 @@ impl<S: CheapCloneStr> Nest<S> {
         axis: AbstractAxis,
         track_size: impl Fn(&GridTrack, Option<f32>) -> Option<f32>,
     ) {
-        let subgrid = &self.subgrids[index];
+        // The parent always precedes the subgrid, so we can adopt directly from its tracks.
+        let (ancestors, rest) = self.subgrids.split_at_mut(index);
+        let subgrid = &mut rest[0];
         let Some(SubgridLines { span, reversed }) = subgrid.lines(axis) else { return };
-        let parent_inner_size =
-            subgrid.parent.and_then(|parent| self.subgrids[parent].constants.inner_node_size.get(axis));
-        let parent = self.grid(top, subgrid.parent);
+        let parent = subgrid.parent.map(|parent| &ancestors[parent]);
+        let parent_inner_size = parent.and_then(|parent| parent.constants.inner_node_size.get(axis));
+        let parent = parent.map_or(top, |parent| &parent.grid);
         let parent_tracks = parent.tracks(axis);
         let parent_counts = parent.track_counts(axis);
 
@@ -517,21 +538,16 @@ impl<S: CheapCloneStr> Nest<S> {
                 (own_gap.unwrap_or(parent_gap) - parent_gap) / 2.0
             }
         };
-        let sizes: Vec<Option<f32>> = (0..=last)
-            .map(|offset| {
-                if offset % 2 == 1 {
-                    // This can be negative, so that the lines after a track that is too small to contain its insets
-                    // are still aligned with the parent's lines
-                    parent_track(offset).map(|size| size - inset_at(offset - 1) - inset_at(offset + 1))
-                } else if offset == 0 || offset == last {
-                    Some(0.0)
-                } else {
-                    own_gap.or_else(|| parent_track(offset))
-                }
-            })
-            .collect();
-
-        for (track, size) in self.subgrids[index].grid.tracks_mut(axis).iter_mut().zip(sizes) {
+        for (offset, track) in subgrid.grid.tracks_mut(axis).iter_mut().enumerate() {
+            let size = if offset % 2 == 1 {
+                // This can be negative, so that the lines after a track that is too small to contain its insets
+                // are still aligned with the parent's lines
+                parent_track(offset).map(|size| size - inset_at(offset - 1) - inset_at(offset + 1))
+            } else if offset == 0 || offset == last {
+                Some(0.0)
+            } else {
+                own_gap.or_else(|| parent_track(offset))
+            };
             track.set_adopted_size(size);
         }
     }
@@ -544,6 +560,8 @@ impl<S: CheapCloneStr> Nest<S> {
         for axis in AXES {
             for index in self.grid_indexes() {
                 let grid = self.grid(top, index);
+                #[cfg(all(test, feature = "taffy_tree", feature = "std"))]
+                tests::ITEM_VISITS.with(|visits| visits.set(visits.get() + grid.items.len()));
                 let mut subgrid_items = grid.subgrids.iter().peekable();
                 // A subgrid acts as if it was completely empty in its subgridded axes
                 let contributes = |(item_index, _): &(usize, &GridItem)| {
@@ -595,6 +613,8 @@ impl<S: CheapCloneStr> Nest<S> {
     ) {
         for index in self.grid_indexes() {
             let mut items = core::mem::take(self.grid_mut(top, index).nest_items_mut(axis));
+            #[cfg(all(test, feature = "taffy_tree", feature = "std"))]
+            tests::ITEM_VISITS.with(|visits| visits.set(visits.get() + items.len()));
             for item in items.iter_mut() {
                 if clear_caches {
                     item.clear_size_caches();
@@ -706,7 +726,7 @@ impl<S: CheapCloneStr> Nest<S> {
             constants.inner_min_size.get(axis),
             constants.inner_max_size.get(axis),
             axis_alignment,
-            other_axis_alignment,
+            (!is_other_axis_sized).then_some(other_axis_alignment),
             constants.available_grid_space,
             inner_node_size,
             axis_tracks,
@@ -725,8 +745,8 @@ impl<S: CheapCloneStr> Nest<S> {
         *grid.nest_items_mut(axis) = items;
     }
 
-    /// Size a subgrid in the given axis now that its parent's tracks have been sized
-    fn finalize_subgrid<Tree: LayoutGridContainer<CustomIdent = S>>(
+    /// Resolve the area before checking how many repetitions fit
+    fn resolve_area<Tree: LayoutGridContainer<CustomIdent = S>>(
         &mut self,
         tree: &mut Tree,
         top: &mut PlacedGrid<S>,
@@ -740,15 +760,22 @@ impl<S: CheapCloneStr> Nest<S> {
         self.subgrids[index].area.set(axis, Some(area_size));
         self.subgrids[index].size.set(axis, None);
         self.update_box(tree, top, index);
+    }
 
+    /// Size a subgrid in the given axis now that its parent's tracks have been sized
+    fn finalize_subgrid<Tree: LayoutGridContainer<CustomIdent = S>>(
+        &mut self,
+        tree: &mut Tree,
+        top: &mut PlacedGrid<S>,
+        index: usize,
+        axis: AbstractAxis,
+    ) {
         if self.subgrids[index].lines(axis).is_some() {
             self.adopt_tracks(top, index, axis, |track, _| Some(track.base_size));
             let subgrid = &mut self.subgrids[index];
             subgrid.size.set(axis, subgrid.constants.outer_node_size.get(axis));
             return;
         }
-
-        self.update_auto_repetitions(tree, top, index, axis);
 
         let mut constants = self.subgrids[index].constants;
         let inset = constants.content_box_inset.sum_axes().get(axis);
@@ -782,21 +809,32 @@ impl<S: CheapCloneStr> Nest<S> {
         &mut self,
         tree: &mut Tree,
         top: &mut PlacedGrid<S>,
-        index: usize,
+        level: core::ops::Range<usize>,
         axis: AbstractAxis,
     ) {
-        let NestedSubgrid { node, ref constants, ref grid, .. } = self.subgrids[index];
-        let track_counts = compute_explicit_track_counts(tree, &nested_grid_style(tree, node), constants);
-        let abs_axis = axis.as_abs_naive();
-        if self.is_placing || track_counts.get(abs_axis).0 == grid.auto_repetition_counts.get(abs_axis) {
+        let mut is_affected = Vec::new();
+        for index in level.clone() {
+            self.resolve_area(tree, top, index, axis);
+            let subgrid = &self.subgrids[index];
+            if subgrid.lines(axis).is_some() {
+                continue;
+            }
+            let counts =
+                compute_explicit_track_counts(tree, &nested_grid_style(tree, subgrid.node), &subgrid.constants);
+            let abs_axis = axis.as_abs_naive();
+            if counts.get(abs_axis).0 != subgrid.grid.auto_repetition_counts.get(abs_axis) {
+                is_affected.resize(self.subgrids.len(), false);
+                is_affected[index] = true;
+            }
+        }
+        if is_affected.is_empty() {
             return;
         }
 
-        self.is_placing = true;
-        let mut is_affected: Vec<bool> = (0..self.subgrids.len()).map(|i| i == index).collect();
-        for i in index..self.subgrids.len() {
+        let mut remaining = MAX_NEST_TRACK_SLOTS - self.subgrids.iter().map(|s| track_slots(&s.grid)).sum::<usize>();
+        for i in level.start..self.subgrids.len() {
             let NestedSubgrid { node, parent, item_index, mut lines, .. } = self.subgrids[i];
-            if i != index {
+            if !is_affected[i] {
                 if !parent.is_some_and(|parent| is_affected[parent]) {
                     continue;
                 }
@@ -813,9 +851,19 @@ impl<S: CheapCloneStr> Nest<S> {
             let style = nested_grid_style(tree, node);
             let mut grid = place_grid(tree, node, style, &self.subgrids[i].constants, Some(attachment));
             let subgrid = &mut self.subgrids[i];
-            for (new, old) in grid.subgrids.iter_mut().zip(&subgrid.grid.subgrids) {
-                new.nest_index = old.nest_index;
+            remaining += track_slots(&subgrid.grid);
+            if track_slots(&grid) > remaining {
+                // Keep a prefix so the retained indexes stay valid, including those of nested siblings.
+                self.subgrids.truncate(i);
+                self.indexes_by_node.retain(|&(_, index)| index < i);
+                for index in self.grid_indexes() {
+                    self.grid_mut(top, index).subgrids.retain(|child| child.nest_index < i);
+                }
+                break;
             }
+            remaining -= track_slots(&grid);
+            // Placement doesn't reorder items. Keep the original links, including any budget cutoff.
+            grid.subgrids = core::mem::take(&mut subgrid.grid.subgrids);
             subgrid.lines = lines;
             subgrid.grid = grid;
             self.resolve_baselines(tree, top, Some(i), Size::NONE);
@@ -830,6 +878,7 @@ impl<S: CheapCloneStr> Nest<S> {
             self.subgrids.iter_mut().for_each(|subgrid| subgrid.measurements.clear());
             self.refresh_items(tree, top, other_axis, true);
             for i in 0..self.subgrids.len() {
+                self.resolve_area(tree, top, i, other_axis);
                 self.finalize_subgrid(tree, top, i, other_axis);
             }
             self.current_axis = axis;
@@ -838,7 +887,6 @@ impl<S: CheapCloneStr> Nest<S> {
         }
         self.subgrids.iter_mut().for_each(|subgrid| subgrid.measurements.clear());
         self.refresh_items(tree, top, axis, true);
-        self.is_placing = false;
     }
 
     /// Measure a subgrid as an item of the grid that owns the axis that is being sized
@@ -916,10 +964,14 @@ fn collect_children<Tree: LayoutGridContainer>(
     parent_grid: &mut PlacedGrid<Tree::CustomIdent>,
     parent_constants: &GridContainerConstants,
     subgrids: &mut Vec<NestedSubgrid<Tree::CustomIdent>>,
+    remaining: &mut usize,
 ) {
     let first_index = parent.map_or(0, |(_, first_index)| first_index);
-    for (offset, subgrid) in parent_grid.subgrids.iter_mut().enumerate() {
-        subgrid.nest_index = first_index + offset;
+    parent_grid.subgrids.retain_mut(|subgrid| {
+        if *remaining == 0 {
+            return false;
+        }
+        subgrid.nest_index = first_index + subgrids.len();
         let SubgridItem { item_index, axes, .. } = *subgrid;
         let item = &parent_grid.items[item_index];
         let style = nested_grid_style(tree, item.node);
@@ -933,6 +985,11 @@ fn collect_children<Tree: LayoutGridContainer>(
         };
         let attachment = SubgridAttachment { parent: parent_node, parent_names: &parent_grid.name_resolver, lines };
         let grid = place_grid(tree, item.node, style, &constants, Some(attachment));
+        if track_slots(&grid) > *remaining {
+            *remaining = 0;
+            return false;
+        }
+        *remaining -= track_slots(&grid);
         subgrids.push(NestedSubgrid {
             node: item.node,
             parent: parent.map(|(index, _)| index),
@@ -948,7 +1005,8 @@ fn collect_children<Tree: LayoutGridContainer>(
             size: Size::NONE,
             measurements: Vec::new(),
         });
-    }
+        true
+    });
 }
 
 /// The layout input for a subgrid whose grid area hasn't been sized yet
@@ -995,9 +1053,15 @@ fn distribute_free_space<S: CheapCloneStr>(
         AbstractAxis::Block => constants.align_content,
     };
     let tracks = grid.tracks_mut(axis);
-    let adjustment =
-        compute_alignment_gutter_adjustment(alignment, content_box_size, |track, _| Some(track.base_size), tracks);
-    tracks.iter_mut().skip(2).step_by(2).for_each(|gutter| gutter.content_alignment_adjustment = adjustment);
+    // Match align_tracks: collapsed auto-fit tracks don't participate in content distribution.
+    let count = tracks.iter().skip(1).step_by(2).filter(|track| !track.is_collapsed).count();
+    let free = content_box_size.unwrap_or(0.0) - tracks.iter().map(|track| track.base_size).sum::<f32>();
+    let alignment = apply_alignment_fallback(free, count, alignment);
+    let adjustment = compute_alignment_offset(free, count, 0.0, alignment, false, false);
+    for i in (2..tracks.len()).step_by(2) {
+        let between = !tracks[i - 1].is_collapsed && tracks.get(i + 1).is_some_and(|track| !track.is_collapsed);
+        tracks[i].content_alignment_adjustment = if between { adjustment } else { 0.0 };
+    }
 }
 
 /// Clamp the size that a grid's tracks give it by its minimum and maximum sizes
@@ -1097,13 +1161,15 @@ mod tests {
     use super::*;
     use crate::compute::compute_leaf_layout;
     use crate::style::{Direction, Display, Style};
-    use crate::style_helpers::{TaffyGridLine, TaffyGridSpan, length, line, span};
+    use crate::style_helpers::{TaffyGridLine, TaffyGridSpan, TaffyMaxContent, length, line, repeat, span};
     use crate::tree::TaffyView;
     use crate::{GridTemplate, TaffyTree};
 
     std::thread_local! {
         /// The number of times that the track sizing algorithm has been run for a grid in a nest
         pub(super) static TRACK_SIZING_RUNS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        /// Items visited while collecting and refreshing the nest, including repeated placements
+        pub(super) static ITEM_VISITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     fn grid(columns: GridTemplate, rows: GridTemplate) -> Style {
@@ -1256,5 +1322,114 @@ mod tests {
             let runs = [4, 8, 16].map(|depth| track_sizing_runs(depth, is_column_subgrid));
             assert!(runs[2] - runs[1] <= 2 * (runs[1] - runs[0]) + 2, "{runs:?}");
         }
+    }
+
+    fn card_work(count: usize, depth: usize, kind: &str) -> [usize; 2] {
+        let mut tree = TaffyTree::new();
+        let mut cards = Vec::new();
+        let mut text = None;
+        for _ in 0..count {
+            let items = [(); 2].map(|_| tree.new_leaf_with_context(Style::DEFAULT, 10.0).unwrap());
+            text = Some(items[0]);
+            let mut children = items.to_vec();
+            for level in (0..depth).rev() {
+                let columns = vec![repeat(kind, vec![length(40.0)])].into();
+                let mut style = Style { grid_row: span(2), ..grid(columns, subgrid()) };
+                if level != 0 {
+                    style.grid_column = Line { start: line(1), end: line(-1) };
+                }
+                children = vec![tree.new_with_children(style, &children).unwrap()];
+            }
+            cards.push(children[0]);
+        }
+        let mut style = grid(GridTemplate::NONE, GridTemplate::NONE);
+        style.size.width = length(300.0);
+        let root = tree.new_with_children(style, &cards).unwrap();
+        [10.0, 20.0].map(|height| {
+            let text = text.unwrap();
+            tree.set_node_context(text, Some(height)).unwrap();
+            ITEM_VISITS.set(0);
+            tree.compute_layout_with_measure(root, Size::MAX_CONTENT, |inputs, _, context, style| {
+                compute_leaf_layout(inputs, style, |_, _| 0.0, |_, _| Size { width: 10.0, height: *context.unwrap() })
+            })
+            .unwrap();
+            println!("{kind} {count} x {depth}, height {height}: {} visits", ITEM_VISITS.get());
+            assert_eq!(tree.layout(text).unwrap().size.height, height);
+            ITEM_VISITS.get()
+        })
+    }
+
+    #[test]
+    fn auto_repetition_work_is_linear_in_card_count() {
+        for kind in ["auto-fill", "auto-fit"] {
+            for depth in [1, 3] {
+                let [small, large] = [16, 64].map(|count| card_work(count, depth, kind));
+                for pass in 0..2 {
+                    assert!(small[pass] > 0 && large[pass] <= 4 * small[pass], "{small:?} {large:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn collapsed_tracks_have_no_alignment_gutters() {
+        let mut tree = TaffyTree::new();
+        let child = tree.new_leaf(grid(tracks(4), subgrid())).unwrap();
+        let root = tree.new_with_children(grid(tracks(1), tracks(1)), &[child]).unwrap();
+        let mut grids = nest(&mut tree, root);
+        let subgrid = &mut grids[0];
+        subgrid.constants.justify_content = AlignContent::SPACE_BETWEEN;
+        subgrid.grid.columns[5].collapse();
+        distribute_free_space(&mut subgrid.grid, AbstractAxis::Inline, &subgrid.constants, Some(100.0));
+        let gutters: Vec<_> =
+            subgrid.grid.columns.iter().step_by(2).map(|track| track.content_alignment_adjustment).collect();
+        assert_eq!(gutters, [0.0, 50.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn limits_tracks_across_siblings() {
+        for (count, width) in [(200, 12), (1000, 20), (16, 10000)] {
+            let mut tree = TaffyTree::new();
+            let style = Style { grid_column: span(width), ..grid(subgrid(), tracks(1)) };
+            let mut cells = Vec::new();
+            let rows: Vec<_> = (0..count)
+                .map(|_| {
+                    let cell = tree.new_leaf(Style::DEFAULT).unwrap();
+                    cells.push(cell);
+                    tree.new_with_children(style.clone(), &[cell]).unwrap()
+                })
+                .collect();
+            let root = tree.new_with_children(grid(tracks(width.into()), GridTemplate::NONE), &rows).unwrap();
+            let placed = nest(&mut tree, root);
+            let slots: usize = placed.iter().map(|s| s.grid.columns.len() + s.grid.rows.len()).sum();
+            if width < 10000 {
+                assert_eq!(placed.len(), count);
+            } else {
+                assert!(slots <= MAX_NEST_TRACK_SLOTS, "{slots} track slots");
+                tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+                assert_eq!(tree.layout(cells[0]).unwrap().size.width, 10.0);
+                assert_eq!(tree.layout(cells[count - 1]).unwrap().size, Size { width: 100000.0, height: 10.0 });
+            }
+        }
+    }
+
+    #[test]
+    fn limits_tracks_when_auto_fill_expands() {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let columns = vec![repeat("auto-fill", vec![length(1.0)])].into();
+        let style = Style { grid_row: at(1, 2), grid_column: at(1, 1), ..grid(columns, subgrid()) };
+        let mut cells = Vec::new();
+        let cards: Vec<_> = (0..16)
+            .map(|_| {
+                let cell = tree.new_leaf(Style::DEFAULT).unwrap();
+                cells.push(cell);
+                tree.new_with_children(style.clone(), &[cell]).unwrap()
+            })
+            .collect();
+        let root = tree.new_with_children(grid(vec![length(10000.0)].into(), tracks(2)), &cards).unwrap();
+        tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(tree.layout(cells[0]).unwrap().size.height, 10.0);
+        // The last card is an independent grid with one implicit row, not two adopted rows.
+        assert_eq!(tree.layout(*cells.last().unwrap()).unwrap().size.height, 20.0);
     }
 }

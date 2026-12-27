@@ -284,3 +284,161 @@ fn max_width_of_row_subgrid() {
 
     assert_eq!(rect(&tree, subgrid), [0.0, 0.0, 100.0, 100.0]);
 }
+
+#[test]
+fn collapsed_auto_fit_tracks_do_not_take_alignment_space() {
+    for (alignment, origin, extent) in [
+        (AlignContent::SPACE_BETWEEN, 0.0, 500.0),
+        (AlignContent::SPACE_AROUND, 75.0, 350.0),
+        (AlignContent::SPACE_EVENLY, 100.0, 300.0),
+    ] {
+        for direction in [taffy::Direction::Ltr, taffy::Direction::Rtl] {
+            for decorated in [false, true] {
+                let mut tree = new_test_tree();
+                let items = [(); 4].map(|_| tree.new_leaf(Style::DEFAULT).unwrap());
+                let mut style =
+                    Style { grid_column: span(2), grid_row: span(2), direction, ..grid("subgrid", "subgrid") };
+                if decorated {
+                    style.gap = length(20.0);
+                    style.margin = length(5.0);
+                    style.border = length(2.0);
+                    style.padding = length(3.0);
+                }
+                let child = tree.new_with_children(style, &items).unwrap();
+                let template = "repeat(auto-fit, 100px)";
+                let root_style = Style {
+                    direction,
+                    size: length(500.0),
+                    justify_content: alignment,
+                    align_content: alignment,
+                    ..grid(template, template)
+                };
+                let root = tree.new_with_children(root_style, &[child]).unwrap();
+                layout(&mut tree, root);
+                let margin = if decorated { 5.0 } else { 0.0 };
+                let edge = origin + margin;
+                let size = extent - 2.0 * margin;
+                assert_eq!(rect(&tree, child), [edge, edge, size, size]);
+                // A different gap still straddles the same line at the center of the grid.
+                let track = if decorated { extent / 2.0 - 20.0 } else { 100.0 };
+                let (start, end) = (margin, size - margin - track);
+                let (x, y) = if direction.is_rtl() { (end, start) } else { (start, end) };
+                assert_eq!(rect(&tree, items[0]), [x, start, track, track]);
+                assert_eq!(rect(&tree, items[3]), [y, end, track, track]);
+            }
+        }
+    }
+}
+
+#[test]
+fn collapsed_auto_fit_columns_survive_row_replacement() {
+    let mut tree = new_test_tree();
+    let items = [(); 2].map(|_| tree.new_leaf(Style::DEFAULT).unwrap());
+    let style = Style { grid_column: span(2), ..grid("subgrid", "repeat(auto-fill, 40px)") };
+    let child = tree.new_with_children(style, &items).unwrap();
+    let root_style = Style {
+        size: length(500.0),
+        justify_content: AlignContent::SPACE_BETWEEN,
+        ..grid("repeat(auto-fit, 100px)", "auto")
+    };
+    let root = tree.new_with_children(root_style, &[child]).unwrap();
+    layout(&mut tree, root);
+    assert_eq!(rect(&tree, child), [0.0, 0.0, 500.0, 500.0]);
+    assert_eq!(rect(&tree, items[1]), [400.0, 0.0, 100.0, 40.0]);
+}
+
+// Use an integration test so the placement algorithm doesn't print the occupancy matrix for every item.
+#[test]
+#[ignore = "run in release mode with --nocapture"]
+fn auto_fill_card_timings() {
+    for count in [500, 5000] {
+        let mut tree = TaffyTree::new();
+        let style = Style { grid_row: span(2), ..grid("repeat(auto-fill, 40px)", "subgrid") };
+        let mut cards = Vec::new();
+        for _ in 0..count {
+            let items = [(); 2].map(|_| tree.new_leaf_with_context(Style::DEFAULT, 10.0).unwrap());
+            cards.push(tree.new_with_children(style.clone(), &items).unwrap());
+        }
+        let text = tree.child_at_index(cards[0], 0).unwrap();
+        let mut style = grid("none", "none");
+        style.size.width = length(300.0);
+        let root = tree.new_with_children(style, &cards).unwrap();
+        for height in [10.0, 20.0] {
+            tree.set_node_context(text, Some(height)).unwrap();
+            let start = std::time::Instant::now();
+            tree.compute_layout_with_measure(root, Size::MAX_CONTENT, |inputs, _, context, style| {
+                taffy::compute_leaf_layout(
+                    inputs,
+                    style,
+                    |_, _| 0.0,
+                    |_, _| Size { width: 10.0, height: *context.unwrap() },
+                )
+            })
+            .unwrap();
+            println!("{count} cards, height {height}: {:?}", start.elapsed());
+            assert_eq!(tree.layout(text).unwrap().size.height, height);
+        }
+    }
+}
+
+#[test]
+fn generated_nests_match_fresh_layout_after_style_change() {
+    fn build(nodes: &[(Style, Vec<usize>)]) -> (Tree, Vec<NodeId>) {
+        let mut tree = new_test_tree();
+        tree.enable_rounding();
+        let mut ids = Vec::new();
+        for (style, children) in nodes {
+            let children: Vec<_> = children.iter().map(|&i| ids[i]).collect();
+            ids.push(tree.new_with_children(style.clone(), &children).unwrap());
+        }
+        layout(&mut tree, *ids.last().unwrap());
+        (tree, ids)
+    }
+
+    let mut seed = 42u32;
+    let mut pick = |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 16) as usize % n
+    };
+    let templates = ["auto 1fr", "repeat(auto-fill, 40px)", "repeat(auto-fit, 30px)"];
+    for case in 0..256 {
+        let mut nodes = Vec::new();
+        let mut branches = Vec::new();
+        for _ in 0..1 + pick(3) {
+            let mut children = Vec::new();
+            for _ in 0..1 + pick(3) {
+                for _ in 0..1 + pick(3) {
+                    children.push(nodes.len());
+                    nodes.push((sized(pick(60) as f32, pick(40) as f32), vec![]));
+                }
+                let axes = pick(3);
+                let columns = if axes == 0 { templates[pick(3)] } else { "subgrid" };
+                let rows = if axes == 1 { templates[pick(3)] } else { "subgrid" };
+                let style = Style {
+                    grid_column: span(1 + pick(3) as u16),
+                    grid_row: span(1 + pick(3) as u16),
+                    gap: length(pick(8) as f32),
+                    ..grid(columns, rows)
+                };
+                nodes.push((style, children));
+                children = vec![nodes.len() - 1];
+            }
+            branches.extend(children);
+        }
+        let root = Style {
+            size: length(150.0 + pick(160) as f32),
+            gap: length(pick(8) as f32),
+            ..grid(templates[pick(3)], templates[pick(3)])
+        };
+        nodes.push((root, branches));
+        let (mut tree, ids) = build(&nodes);
+        let changed = if case % 3 == 0 { nodes.len() - 1 } else { pick(nodes.len() - 1) };
+        nodes[changed].0.size.width = length(80.0 + pick(60) as f32);
+        tree.set_style(ids[changed], nodes[changed].0.clone()).unwrap();
+        layout(&mut tree, *ids.last().unwrap());
+        let (fresh, new_ids) = build(&nodes);
+        for (i, id) in ids.into_iter().enumerate() {
+            assert_eq!(tree.layout(id).unwrap(), fresh.layout(new_ids[i]).unwrap(), "case {case}, node {i}");
+        }
+    }
+}
