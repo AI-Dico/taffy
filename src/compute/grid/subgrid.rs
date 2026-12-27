@@ -115,8 +115,10 @@ const AXES: [AbstractAxis; 2] = [AbstractAxis::Inline, AbstractAxis::Block];
 
 /// Limit retained tracks and gutters across both axes, not just each grid's span. Once a grid won't fit,
 /// it and the rest in breadth-first order remain ordinary grid items (subgrid behaves as `none`).
+/// The parent still stretches such an item, as it does a subgrid. This is about 60MB of tracks, or
+/// 20,000 rows of a table with 20 columns.
 /// Placement may temporarily need one more grid to discover its implicit tracks.
-const MAX_NEST_TRACK_SLOTS: usize = 262_144;
+const MAX_NEST_TRACK_SLOTS: usize = 1_048_576;
 
 /// Count gutters too, since they occupy the same storage as tracks.
 fn track_slots<S: CheapCloneStr>(grid: &PlacedGrid<S>) -> usize {
@@ -1388,7 +1390,7 @@ mod tests {
 
     #[test]
     fn limits_tracks_across_siblings() {
-        for (count, width) in [(200, 12), (1000, 20), (16, 10000)] {
+        for (count, width) in [(200, 12), (1000, 20), (64, 10000)] {
             let mut tree = TaffyTree::new();
             let style = Style { grid_column: span(width), ..grid(subgrid(), tracks(1)) };
             let mut cells = Vec::new();
@@ -1419,7 +1421,7 @@ mod tests {
         let columns = vec![repeat("auto-fill", vec![length(1.0)])].into();
         let style = Style { grid_row: at(1, 2), grid_column: at(1, 1), ..grid(columns, subgrid()) };
         let mut cells = Vec::new();
-        let cards: Vec<_> = (0..16)
+        let cards: Vec<_> = (0..64)
             .map(|_| {
                 let cell = tree.new_leaf(Style::DEFAULT).unwrap();
                 cells.push(cell);
