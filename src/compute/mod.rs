@@ -247,7 +247,11 @@ fn compute_in_flow_root_layout(
             });
 
             // Block nodes automatically stretch fit their width to fit available space if available space is definite
-            let available_space_based_size = Size { width: root_available_space.width.into_option(), height: None };
+            // The stretched size is not the box's own size, so its minimum and maximum have to be applied here
+            let available_space_based_size = Size {
+                width: root_available_space.width.into_option().maybe_clamp(min_size.width, max_size.width),
+                height: None,
+            };
 
             let styled_based_known_dimensions = known_dimensions
                 .or(min_max_definite_size)
@@ -278,8 +282,23 @@ fn compute_in_flow_root_layout(
         style.padding().resolve_or_zero(available_space.width.into_option(), |val, basis| tree.calc(val, basis));
     let border =
         style.border().resolve_or_zero(available_space.width.into_option(), |val, basis| tree.calc(val, basis));
-    let margin =
-        style.margin().resolve_or_zero(available_space.width.into_option(), |val, basis| tree.calc(val, basis));
+    let auto_margins = style.margin();
+    let mut margin =
+        auto_margins.resolve_or_zero(available_space.width.into_option(), |val, basis| tree.calc(val, basis));
+    // Auto margins in the inline axis share the space that is left (CSS 2.2, 10.3.3)
+    if let Some(available_width) = available_space.width.into_option() {
+        let auto_count = auto_margins.left.is_auto() as u8 + auto_margins.right.is_auto() as u8;
+        let free_space = available_width - output.size.width - margin.left - margin.right;
+        if auto_count > 0 && free_space > 0.0 {
+            let share = free_space / auto_count as f32;
+            if auto_margins.left.is_auto() {
+                margin.left = share;
+            }
+            if auto_margins.right.is_auto() {
+                margin.right = share;
+            }
+        }
+    }
     let scrollbar_size = Size {
         width: if style.overflow().y == Overflow::Scroll { style.scrollbar_width() } else { 0.0 },
         height: if style.overflow().x == Overflow::Scroll { style.scrollbar_width() } else { 0.0 },
@@ -321,7 +340,6 @@ fn compute_in_flow_root_layout(
         scrollbar_size,
         padding,
         border,
-        // TODO: support auto margins for root node?
         margin,
     };
     tree.set_unrounded_layout(root, &layout);
