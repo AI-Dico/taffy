@@ -95,6 +95,12 @@ pub trait CoreStyle {
     fn is_block(&self) -> bool {
         false
     }
+    /// Does the box fill the available width as the root, if its width is `auto`? Every in-flow
+    /// block-level box does in CSS, except for a table. By default only a block container does.
+    #[inline(always)]
+    fn fills_width_as_root(&self) -> bool {
+        self.is_block()
+    }
     /// Is it a compressible replaced element: a replaced element (image, video, canvas, ...) or a
     /// form control with an intrinsic size (`input`, `select`, `textarea`, `meter`, ...)?
     /// Such boxes resolve an `auto` width to their intrinsic size rather than being stretched by
@@ -1095,6 +1101,10 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
     #[inline(always)]
     fn is_block(&self) -> bool {
         (*self).is_block()
+    }
+    #[inline(always)]
+    fn fills_width_as_root(&self) -> bool {
+        (*self).fills_width_as_root()
     }
     #[inline(always)]
     fn is_compressible_replaced(&self) -> bool {
