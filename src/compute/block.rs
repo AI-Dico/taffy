@@ -718,14 +718,13 @@ fn compute_inner(
         .maybe_max(Some(padding_border_size.height));
     let final_outer_size = Size { width: container_outer_width, height: container_outer_height };
 
-    // CSS2 §8.3.1: the bottom margin of a block with `height: auto` collapses with its last
-    // in-flow child's bottom margin only if the box's `min-height` is less than the box's
-    // used height. When `min-height` determines the used height, the last child's bottom
-    // margin no longer adjoins the box's bottom edge, so it stays inside the box instead of
-    // collapsing with the box's own bottom margin. (`max-height` has no such effect.)
-    let height_constrained_by_min_height = matches!(min_size.height, Some(h) if h > 0.0 && h >= container_outer_height);
-    let own_bottom_margin_collapses_with_children =
-        own_margins_collapse_with_children.end && !height_constrained_by_min_height;
+    // The bottom margin of a block with `height: auto` collapses with its last in-flow child's
+    // only if the block ends where its content does. When `min-height`, `max-height` or
+    // `aspect-ratio` gives it another height, the child's margin stays inside the block. CSS2
+    // §8.3.1 says otherwise for `max-height`, but browsers agree on this:
+    // https://github.com/w3c/csswg-drafts/issues/12218
+    let ends_with_content = container_outer_height == f32_max(intrinsic_outer_height, padding_border_size.height);
+    let own_bottom_margin_collapses_with_children = own_margins_collapse_with_children.end && ends_with_content;
 
     // Apply `align-content` to in-flow non-floated items if requested. The per-item layouts were
     // held back in `item.final_layout` so that this step can shift `location.y` before tree commit.
