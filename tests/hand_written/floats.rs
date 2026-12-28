@@ -402,3 +402,117 @@ mod replaced_avoids_floats {
         assert_eq!(replaced_after_float(150.0), Point { x: 0.0, y: 100.0 });
     }
 }
+
+/// A block that takes part in the block formatting context of an ancestor places its floats in that
+/// context, and flows around the ones that are already there. Neither is part of the cached result.
+mod cache {
+    use super::*;
+
+    fn block(height: f32) -> Style {
+        Style { display: Display::Block, size: Size { width: auto(), height: length(height) }, ..Default::default() }
+    }
+
+    /// The base size and the automatic minimum size of a column flex item are two measurements of the
+    /// item, and the block that holds the float has the same inputs in both.
+    #[test]
+    #[cfg(feature = "flexbox")]
+    fn flex_item_contains_a_nested_float_in_every_measurement() {
+        let mut taffy = new_test_tree();
+
+        let spacer = taffy.new_leaf(block(10.0)).unwrap();
+        let floated = taffy.new_leaf(float_block(50.0, 100.0, Float::Left)).unwrap();
+        let auto_block = Style { display: Display::Block, ..Default::default() };
+        let wrapper = taffy.new_with_children(auto_block.clone(), &[spacer, floated]).unwrap();
+        let item = taffy.new_with_children(auto_block, &[wrapper]).unwrap();
+        let root = taffy
+            .new_with_children(
+                Style {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    size: Size { width: length(100.0), height: length(60.0) },
+                    ..Default::default()
+                },
+                &[item],
+            )
+            .unwrap();
+
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+
+        assert_eq!(taffy.layout(item).unwrap().size.height, 110.0);
+    }
+
+    #[test]
+    fn a_clean_block_places_its_float_again() {
+        let mut taffy = new_test_tree();
+
+        let first = taffy.new_leaf(block(10.0)).unwrap();
+        let floated = taffy.new_leaf(float_block(50.0, 100.0, Float::Left)).unwrap();
+        let wrapper =
+            taffy.new_with_children(Style { display: Display::Block, ..Default::default() }, &[floated]).unwrap();
+        let after = taffy
+            .new_leaf(Style {
+                overflow: Point { x: taffy::Overflow::Hidden, y: taffy::Overflow::Hidden },
+                ..block(20.0)
+            })
+            .unwrap();
+        let root = taffy.new_with_children(root_style(200.0), &[first, wrapper, after]).unwrap();
+
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(taffy.layout(after).unwrap().location, Point { x: 50.0, y: 10.0 });
+
+        taffy.set_style(first, block(20.0)).unwrap();
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(taffy.layout(after).unwrap().location, Point { x: 50.0, y: 20.0 });
+
+        // The block that holds the float has no cached layout, but must still pass changes on
+        taffy.set_style(floated, float_block(70.0, 100.0, Float::Left)).unwrap();
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(taffy.layout(after).unwrap().location, Point { x: 70.0, y: 20.0 });
+    }
+
+    #[test]
+    fn a_clean_block_notices_the_floats_beside_it() {
+        let mut taffy = new_test_tree();
+
+        let floated = taffy.new_leaf(float_block(50.0, 10.0, Float::Left)).unwrap();
+        let spacer = taffy.new_leaf(block(20.0)).unwrap();
+        let content = taffy
+            .new_leaf(Style {
+                overflow: Point { x: taffy::Overflow::Hidden, y: taffy::Overflow::Hidden },
+                ..block(20.0)
+            })
+            .unwrap();
+        let wrapper =
+            taffy.new_with_children(Style { display: Display::Block, ..Default::default() }, &[content]).unwrap();
+        let root = taffy.new_with_children(root_style(200.0), &[floated, spacer, wrapper]).unwrap();
+
+        // The layout from before the float grew must not come back after it shrinks either
+        for (float_height, x) in [(10.0, 0.0), (30.0, 50.0), (10.0, 0.0)] {
+            taffy.set_style(floated, float_block(50.0, float_height, Float::Left)).unwrap();
+            taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+            assert_eq!(taffy.layout(content).unwrap().location.x, x);
+        }
+    }
+
+    #[test]
+    fn a_block_below_the_floats_stays_cached() {
+        use taffy_test_helpers::{TestNodeContext, test_measure_function};
+        let mut taffy = new_test_tree();
+
+        let first = taffy.new_leaf(block(10.0)).unwrap();
+        let floated = taffy.new_leaf(float_block(50.0, 20.0, Float::Left)).unwrap();
+        let auto_block = Style { display: Display::Block, ..Default::default() };
+        let mut leaf = || taffy.new_leaf_with_context(auto_block.clone(), TestNodeContext::fixed(20.0, 20.0)).unwrap();
+        let (beside, below) = (leaf(), leaf());
+        let root = taffy.new_with_children(root_style(200.0), &[first, floated, beside, below]).unwrap();
+
+        taffy.compute_layout_with_measure(root, Size::MAX_CONTENT, test_measure_function).unwrap();
+        let mut count = |node| taffy.get_node_context_mut(node).unwrap().count;
+        let counts = [count(beside), count(below)];
+
+        taffy.set_style(first, block(15.0)).unwrap();
+        taffy.compute_layout_with_measure(root, Size::MAX_CONTENT, test_measure_function).unwrap();
+        let mut count = |node| taffy.get_node_context_mut(node).unwrap().count;
+        assert_eq!([count(beside), count(below)], [counts[0] + 1, counts[1]]);
+    }
+}
