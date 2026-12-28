@@ -4,6 +4,7 @@ mod hand_written {
     mod baseline;
     mod block_margin;
     mod block_replaced;
+    mod block_table;
     mod border_and_padding;
     mod caching;
     mod compressible_replaced;
