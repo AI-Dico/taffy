@@ -1107,10 +1107,9 @@ fn determine_content_based_container_width(
         let known_dimensions =
             if item.is_table { Size::NONE } else { item.size.maybe_clamp(item.min_size, item.max_size) };
 
-        let item_x_margin_sum = item
-            .margin
-            .resolve_or_zero(available_space.width.into_option(), |val, basis| tree.calc(val, basis))
-            .horizontal_axis_sum();
+        // Percentages count as zero until the width is known (css-sizing-3, 5.2.1)
+        let item_x_margin_sum =
+            item.margin.resolve_or_zero(None, |val, basis| tree.calc(val, basis)).horizontal_axis_sum();
         let width = known_dimensions.width.unwrap_or_else(|| {
             let item_available_width =
                 match resolve_sizing_keyword(item.size_style.width, None, None, |val, basis| tree.calc(val, basis)) {

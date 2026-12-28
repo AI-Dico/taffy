@@ -117,3 +117,30 @@ fn a_last_bottom_margin_with_padding_and_aspect_ratio() {
     square.aspect_ratio = Some(1.0);
     assert_eq!(next(square, 20.0), 100.0);
 }
+
+/// Percentage margins count as zero in the intrinsic width of a shrink-to-fit block, and are
+/// fractions of the result (css-sizing-3, 5.2.1)
+#[test]
+#[cfg(feature = "float_layout")]
+fn percentage_margins_do_not_widen_a_shrink_to_fit_block() {
+    use taffy::Float;
+    let widths = |margin: LengthPercentageAuto, float: Float| {
+        let mut taffy: TaffyTree<()> = TaffyTree::new();
+        let margin = Rect { left: margin, ..Rect::zero() };
+        let size = Size { width: length(60.0), height: length(10.0) };
+        let child =
+            taffy.new_leaf(Style { display: Display::Block, float, size, margin, ..Default::default() }).unwrap();
+        let style = Style { display: Display::Block, float: Float::Left, ..Default::default() };
+        let shrink_to_fit = taffy.new_with_children(style, &[child]).unwrap();
+        let size = Size { width: length(400.0), height: auto() };
+        let style = Style { display: Display::Block, size, ..Default::default() };
+        let root = taffy.new_with_children(style, &[shrink_to_fit]).unwrap();
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        (taffy.layout(shrink_to_fit).unwrap().size.width, taffy.layout(child).unwrap().location.x)
+    };
+    for float in [Float::None, Float::Left] {
+        assert_eq!(widths(length(20.0), float), (80.0, 20.0));
+        assert_eq!(widths(percent(0.1), float), (60.0, 6.0));
+        assert_eq!(widths(percent(-1.0), float), (60.0, -60.0));
+    }
+}
