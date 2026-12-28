@@ -25,7 +25,7 @@ use super::common::alignment::apply_alignment_fallback;
 use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
-use super::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+use super::common::sizing_keyword::{SizingKeywordResolution, own_limits, resolve_sizing_keyword};
 
 /// The intermediate results of a flexbox calculation for a single item
 struct FlexItem {
@@ -281,6 +281,7 @@ pub fn compute_flexbox_layout(
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
+    let (min_size, max_size) = own_limits(inputs.sizing_mode, known_dimensions, &style, min_size, max_size);
     let clamped_style_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()
@@ -363,6 +364,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
         known_dimensions,
         inputs.known_dimensions_are_definite,
         parent_size,
+        inputs.sizing_mode,
     );
 
     // A container with no children has no flex items or lines, so its size follows directly
@@ -664,6 +666,7 @@ fn compute_constants(
     known_dimensions: Size<Option<f32>>,
     known_dimensions_are_definite: Size<bool>,
     parent_size: Size<Option<f32>>,
+    sizing_mode: SizingMode,
 ) -> AlgoConstants {
     let dir = style.flex_direction();
     let is_row = dir.is_row();
@@ -748,6 +751,18 @@ fn compute_constants(
     let container_size = Size::ZERO.with_main(dir, node_outer_size.main(dir).unwrap_or(0.0));
     let inner_container_size = Size::ZERO.with_main(dir, node_inner_size.main(dir).unwrap_or(0.0));
 
+    let min_size = style
+        .min_size()
+        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+        .maybe_apply_aspect_ratio(aspect_ratio)
+        .maybe_add(box_sizing_adjustment);
+    let max_size = style
+        .max_size()
+        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+        .maybe_apply_aspect_ratio(aspect_ratio)
+        .maybe_add(box_sizing_adjustment);
+    let (min_size, max_size) = own_limits(sizing_mode, known_dimensions, &style, min_size, max_size);
+
     AlgoConstants {
         dir,
         layout_direction,
@@ -759,16 +774,8 @@ fn compute_constants(
         is_balance,
         #[cfg(feature = "flexbox_balance")]
         line_count,
-        min_size: style
-            .min_size()
-            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment),
-        max_size: style
-            .max_size()
-            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment),
+        min_size,
+        max_size,
         border,
         gap,
         content_box_inset,

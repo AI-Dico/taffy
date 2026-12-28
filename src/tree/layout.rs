@@ -136,6 +136,10 @@ pub enum SizingMode {
     ContentSize,
     /// Inherent size styles should be taken into account in addition to content contributions
     InherentSize,
+    /// Like `ContentSize`, for a box with a sizing keyword in its minimum or maximum size. The parent has applied
+    /// all limits to the known dimensions (see [`KeywordLimits`](crate::KeywordLimits)), and the box applies
+    /// those of [`own_limits`](crate::own_limits) to the others.
+    KeywordLimited,
 }
 
 /// A set of margins that are available for collapsing with for block layout's margin collapsing

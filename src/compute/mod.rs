@@ -37,6 +37,7 @@ pub(crate) mod flexbox;
 #[cfg(feature = "grid")]
 pub(crate) mod grid;
 
+pub use common::sizing_keyword::{KeywordLimits, own_limits};
 pub use leaf::compute_leaf_layout;
 pub use oof::{OofLayoutResult, compute_oof_layout, compute_oof_layout_for_area, resolve_static_offset};
 
@@ -263,7 +264,7 @@ fn compute_in_flow_root_layout(
         }
     }
 
-    let inputs = LayoutInput {
+    let mut inputs = LayoutInput {
         known_dimensions,
         known_dimensions_are_definite: Size { width: true, height: true },
         parent_size: available_space.into_options(),
@@ -273,6 +274,14 @@ fn compute_in_flow_root_layout(
         run_mode: RunMode::PerformLayout,
         vertical_margins_are_collapsible: Line::FALSE,
     };
+    let limits = KeywordLimits::new(&tree.get_core_container_style(root), inputs.parent_size, |val, basis| {
+        tree.calc(val, basis)
+    });
+    if let Some(limits) = limits {
+        let (fit_space, stretch_size) = (root_available_space.width, root_available_space.into_options());
+        limits
+            .apply(tree, &mut inputs, fit_space, stretch_size, |tree, inputs| tree.compute_child_layout(root, inputs));
+    }
     *root_is_cached = tree.cache_get(root, &inputs).is_some();
 
     // Recursively compute node layout

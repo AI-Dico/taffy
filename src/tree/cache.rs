@@ -143,6 +143,8 @@ impl CacheMode {
     const COLLAPSIBLE_START_MARGIN_BIT: u8 = 0b010;
     /// Set if the node's bottom margin is collapsible
     const COLLAPSIBLE_END_MARGIN_BIT: u8 = 0b100;
+    /// Set if the sizing mode is `SizingMode::KeywordLimited`
+    const KEYWORD_LIMITED_BIT: u8 = 0b1000;
 
     /// The mode of a cache that has never been stored to. Which mode this is does not matter,
     /// as such a cache has no entries.
@@ -153,9 +155,11 @@ impl From<&LayoutInput> for CacheMode {
     #[inline(always)]
     fn from(input: &LayoutInput) -> Self {
         let inherent_size = matches!(input.sizing_mode, SizingMode::InherentSize) as u8;
+        let keyword_limited = matches!(input.sizing_mode, SizingMode::KeywordLimited) as u8;
         let collapsible = input.vertical_margins_are_collapsible;
         Self(
             (inherent_size * Self::INHERENT_SIZE_BIT)
+                | (keyword_limited * Self::KEYWORD_LIMITED_BIT)
                 | (collapsible.start as u8 * Self::COLLAPSIBLE_START_MARGIN_BIT)
                 | (collapsible.end as u8 * Self::COLLAPSIBLE_END_MARGIN_BIT),
         )
@@ -474,8 +478,9 @@ mod tests {
     }
 
     /// Inputs that differ from `input`/`perform_layout_input` only in their mode
-    fn other_modes(input: LayoutInput) -> [LayoutInput; 4] {
+    fn other_modes(input: LayoutInput) -> [LayoutInput; 5] {
         [
+            LayoutInput { sizing_mode: SizingMode::KeywordLimited, ..input },
             LayoutInput { sizing_mode: SizingMode::ContentSize, ..input },
             LayoutInput { vertical_margins_are_collapsible: Line::TRUE, ..input },
             LayoutInput { vertical_margins_are_collapsible: Line { start: true, end: false }, ..input },

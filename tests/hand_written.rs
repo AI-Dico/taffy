@@ -17,6 +17,7 @@ mod hand_written {
     mod initial_containing_block;
     mod measure;
     mod min_max_overrides;
+    mod min_max_sizing_keywords;
     mod negative_available_space;
     #[cfg(all(feature = "flexbox", feature = "grid", feature = "block_layout"))]
     mod oof_hoisting;

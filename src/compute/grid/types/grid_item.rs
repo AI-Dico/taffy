@@ -68,9 +68,9 @@ pub(in super::super) struct GridItem {
     /// The item's size style
     pub size: Size<Dimension>,
     /// The item's min_size style
-    pub min_size: Size<LengthPercentageAuto>,
+    pub min_size: Size<Dimension>,
     /// The item's max_size style
-    pub max_size: Size<LengthPercentageAuto>,
+    pub max_size: Size<Dimension>,
     /// The item's aspect_ratio style
     pub aspect_ratio: Option<f32>,
     /// The item's padding style
@@ -191,16 +191,16 @@ impl GridItem {
         self.aspect_ratio = None;
         if axes.horizontal {
             self.size.width = Dimension::AUTO;
-            self.min_size.width = LengthPercentageAuto::AUTO;
-            self.max_size.width = LengthPercentageAuto::AUTO;
+            self.min_size.width = Dimension::AUTO;
+            self.max_size.width = Dimension::AUTO;
             self.margin.left = auto_to_zero(self.margin.left);
             self.margin.right = auto_to_zero(self.margin.right);
             self.justify_self = AlignSelf::STRETCH;
         }
         if axes.vertical {
             self.size.height = Dimension::AUTO;
-            self.min_size.height = LengthPercentageAuto::AUTO;
-            self.max_size.height = LengthPercentageAuto::AUTO;
+            self.min_size.height = Dimension::AUTO;
+            self.max_size.height = Dimension::AUTO;
             self.margin.top = auto_to_zero(self.margin.top);
             self.margin.bottom = auto_to_zero(self.margin.bottom);
             self.align_self = AlignSelf::STRETCH;

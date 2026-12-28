@@ -129,7 +129,7 @@ mod root_constraints {
     fn auto_width_root_obeys_min_and_max_width() {
         let max = |width| Style { max_size: Size { width, height: auto() }, ..Default::default() };
         assert_eq!(root_in_1000px(max(length(600.0))), (0.0, 600.0, 600.0));
-        assert_eq!(root_in_1000px(max(LengthPercentageAuto::from_percent(0.5))), (0.0, 500.0, 500.0));
+        assert_eq!(root_in_1000px(max(taffy::Dimension::from_percent(0.5))), (0.0, 500.0, 500.0));
         assert_eq!(root_in_1000px(max(length(1200.0))), (0.0, 1000.0, 1000.0));
         let min = Style { min_size: Size { width: length(1200.0), height: auto() }, ..Default::default() };
         assert_eq!(root_in_1000px(min), (0.0, 1200.0, 1200.0));

@@ -23,7 +23,7 @@ use crate::{AxisStaticEdge, BoxSizing, Direction};
 use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
-use super::common::sizing_keyword::resolve_absolute_sizing_keywords;
+use super::common::sizing_keyword::{KeywordLimits, resolve_absolute_sizing_keywords};
 
 /// Resolve the final static offset of an out-of-flow box from its static position, given the
 /// box's final size and resolved margins.
@@ -568,7 +568,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         .maybe_add(box_sizing_adjustment)
         .or(padding_border_sum.map(Some))
         .maybe_max(padding_border_sum);
-    let max_size = child_style
+    let mut max_size = child_style
         .max_size()
         .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
@@ -577,6 +577,16 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
 
     let is_replaced = child_style.is_replaced();
     let is_table = child_style.is_table();
+    let mut keyword_limits = if is_table {
+        if KeywordLimits::applies_to(&child_style) {
+            // The table applies its limits when its width is measured below
+            (known_dimensions.width, max_size.width) = (None, None);
+        }
+        None
+    } else {
+        KeywordLimits::new(&child_style, area_size.map(Some), |val, basis| tree.calc(val, basis))
+    };
+    let sizing_mode = if keyword_limits.is_some() { SizingMode::KeywordLimited } else { SizingMode::ContentSize };
     let item_direction = child_style.direction();
     // Taffy only supports the `horizontal-tb` writing mode, so only the inline axis can be reversed.
     // `auto` (`None`) behaves as `normal` for absolutely positioned boxes: it does not defer to the
@@ -653,7 +663,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
             area_size,
             Rect { left, right, top, bottom },
             margin,
-            SizingMode::ContentSize,
+            sizing_mode,
         );
         known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
         keywords_output.height_is_measured
@@ -686,7 +696,9 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
                 known_dimensions.maybe_apply_aspect_ratio(stretch_aspect_ratio).maybe_clamp(min_size, max_size);
         }
     }
-    if known_dimensions.height.is_none() && stretch_height {
+    let is_ratio_height = aspect_ratio.is_some() && size_style.height.is_auto();
+    let height_is_stretched = known_dimensions.height.is_none() && stretch_height;
+    if height_is_stretched {
         if is_table {
             min_size.height = Some(f32_max(min_size.height.unwrap_or(0.0), stretch_fit_size.height));
         } else {
@@ -696,10 +708,40 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         }
     }
 
+    // Limits that are sizing keywords come last, as they apply to the automatic size as well
+    let mut limited_height_is_definite = true;
+    if let Some(limits) = &mut keyword_limits {
+        if keyword_height_is_measured || (is_ratio_height && !height_is_stretched) {
+            // This height is that in the width before it is limited
+            known_dimensions.height = None;
+            if stretch_width {
+                limits.size.width = known_dimensions.width;
+            }
+        }
+        let mut inputs = LayoutInput {
+            known_dimensions,
+            known_dimensions_are_definite: Size { width: true, height: true },
+            parent_size: area_size.map(Some),
+            available_space,
+            sizing_mode,
+            axis: RequestedAxis::Both,
+            run_mode: RunMode::PerformLayout,
+            vertical_margins_are_collapsible: Line::FALSE,
+        };
+        let fit_space = AvailableSpace::Definite(stretch_fit_size.width);
+        limits.apply(tree, &mut inputs, fit_space, stretch_fit_size.map(Some), |tree, inputs| {
+            tree.compute_child_layout(candidate.node, inputs)
+        });
+        known_dimensions = inputs.known_dimensions;
+        limited_height_is_definite = inputs.known_dimensions_are_definite.height;
+        (min_size, max_size) = (Size::NONE, Size::NONE);
+    }
+
     // A height that is measured from the box's content (rather than coming from its styles, its
     // containing block, or an aspect ratio) is not definite: percentage heights of the box's
     // children do not resolve against it.
-    let height_is_definite = known_dimensions.height.is_some() && !keyword_height_is_measured;
+    let height_is_definite =
+        known_dimensions.height.is_some() && !keyword_height_is_measured && limited_height_is_definite;
 
     let final_size = match (known_dimensions.width, known_dimensions.height) {
         (Some(width), Some(height)) => Size { width, height },
@@ -709,7 +751,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
                 known_dimensions,
                 area_size.map(Some),
                 available_space,
-                SizingMode::ContentSize,
+                sizing_mode,
                 Line::FALSE,
             );
             known_dimensions.unwrap_or(measured_size)
@@ -722,7 +764,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         known_dimensions_are_definite: Size { width: true, height: height_is_definite },
         parent_size: area_size.map(Some),
         available_space,
-        sizing_mode: SizingMode::ContentSize,
+        sizing_mode,
         axis: RequestedAxis::Both,
         run_mode: RunMode::PerformLayout,
         vertical_margins_are_collapsible: Line::FALSE,

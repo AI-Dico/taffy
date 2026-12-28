@@ -1,5 +1,6 @@
 //! Computes size using styles and measure functions
 
+use super::common::sizing_keyword::own_limits;
 use crate::geometry::Size;
 #[cfg(feature = "content_size")]
 use crate::geometry::{Point, Rect};
@@ -41,10 +42,13 @@ where
     // For ContentSize mode, we pretend that the node has no size styles as these should be ignored.
     let (style_size, node_min_size, node_max_size, aspect_ratio) = match sizing_mode {
         SizingMode::ContentSize => (Size::NONE, Size::NONE, Size::NONE, None),
-        SizingMode::InherentSize => {
+        SizingMode::InherentSize | SizingMode::KeywordLimited => {
             let aspect_ratio = style.aspect_ratio();
-            let style_size =
-                style.size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
+            let style_size = if sizing_mode == SizingMode::InherentSize {
+                style.size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment)
+            } else {
+                Size::NONE
+            };
             let style_min_size = style
                 .min_size()
                 .maybe_resolve(parent_size, &resolve_calc_value)
@@ -52,8 +56,9 @@ where
                 .maybe_add(box_sizing_adjustment);
             let style_max_size =
                 style.max_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
+            let (min_size, max_size) = own_limits(sizing_mode, known_dimensions, style, style_min_size, style_max_size);
 
-            (style_size, style_min_size, style_max_size, aspect_ratio)
+            (style_size, min_size, max_size, aspect_ratio)
         }
     };
 
@@ -242,7 +247,7 @@ impl LeafSizing {
 mod tests {
     use super::*;
     use crate::style_helpers::{FromLength, TaffyAuto};
-    use crate::{Dimension, LengthPercentage, LengthPercentageAuto, Style};
+    use crate::{Dimension, LengthPercentage, Style};
 
     fn assert_leaf_size(
         style: Style,
@@ -304,10 +309,7 @@ mod tests {
         };
         assert_leaf_size(style.clone(), Size::NONE, Size::ZERO, Size { width: 100.0, height: 44.0 }, false);
         assert_leaf_size(
-            Style {
-                max_size: Size { width: LengthPercentageAuto::from_length(60.0), height: LengthPercentageAuto::AUTO },
-                ..style.clone()
-            },
+            Style { max_size: Size { width: Dimension::from_length(60.0), height: Dimension::AUTO }, ..style.clone() },
             Size::NONE,
             Size::ZERO,
             Size { width: 80.0, height: 34.0 },
@@ -324,7 +326,7 @@ mod tests {
 
     #[test]
     fn aspect_ratio_respects_max_height_on_either_side_of_transfer() {
-        let max_size = Size { width: LengthPercentageAuto::AUTO, height: LengthPercentageAuto::from_length(25.0) };
+        let max_size = Size { width: Dimension::AUTO, height: Dimension::from_length(25.0) };
         let style = Style {
             size: Size { width: Dimension::AUTO, height: Dimension::from_length(100.0) },
             max_size,
@@ -359,10 +361,7 @@ mod tests {
             true,
         );
         assert_leaf_size(
-            Style {
-                max_size: Size { width: LengthPercentageAuto::AUTO, height: LengthPercentageAuto::from_length(25.0) },
-                ..style
-            },
+            Style { max_size: Size { width: Dimension::AUTO, height: Dimension::from_length(25.0) }, ..style },
             Size { width: Some(100.0), height: None },
             Size::ZERO,
             Size { width: 100.0, height: 25.0 },

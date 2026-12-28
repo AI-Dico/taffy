@@ -41,7 +41,7 @@ fn dimension(size: &Option<BenchmarkSize>) -> Dimension {
     }
 }
 
-fn min_max_size(size: &Option<BenchmarkSize>, property: &str) -> LengthPercentageAuto {
+fn min_max_size(size: &Option<BenchmarkSize>, property: &str) -> Dimension {
     match size {
         Some(BenchmarkSize { mode: SizeMode::Pixels, value }) => length(*value),
         Some(BenchmarkSize { mode: SizeMode::Percentage, value }) => percent(*value),

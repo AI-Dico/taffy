@@ -3,8 +3,11 @@
 use crate::geometry::{AbsoluteAxis, Line, Rect, Size};
 use crate::style::AvailableSpace;
 use crate::style::CalcHandle;
+use crate::style::{BoxSizing, CoreStyle};
+use crate::tree::{LayoutInput, LayoutOutput, RequestedAxis, RunMode};
 use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, NodeId, SizingMode};
 use crate::util::sys::f32_max;
+use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
 use crate::{CompactLength, Dimension};
 
 /// How a sizing keyword resolves to a used size
@@ -171,4 +174,246 @@ pub(crate) fn resolve_absolute_sizing_keywords(
     }
 
     AbsoluteSizingKeywordsOutput { height_is_measured }
+}
+
+/// Whether a limit (a `min_size` or `max_size` in one axis) is a keyword for the size of the box's content
+fn is_content_limit(limit: Dimension) -> bool {
+    matches!(
+        limit.tag(),
+        CompactLength::MIN_CONTENT_TAG | CompactLength::MAX_CONTENT_TAG | CompactLength::FIT_CONTENT_KEYWORD_TAG
+    )
+}
+
+/// Whether either limit in an axis is a sizing keyword. `fit-content(...)` is not supported: it behaves as `auto`.
+#[inline(always)]
+fn is_keyword_axis(min: Dimension, max: Dimension) -> bool {
+    (min.is_sizing_keyword() || max.is_sizing_keyword())
+        && [min, max].iter().any(|limit| is_content_limit(*limit) || limit.is_stretch())
+}
+
+/// The minimum and maximum size that a box applies to itself.
+///
+/// In [`SizingMode::KeywordLimited`] a known dimension is limited already. An automatic size is not, but no
+/// maximum counts if the content is the minimum. The other sizing keywords do not limit an automatic height,
+/// except for `stretch`, which the parent turns into a known dimension.
+#[inline(always)]
+pub fn own_limits(
+    sizing_mode: SizingMode,
+    known_dimensions: Size<Option<f32>>,
+    style: &impl CoreStyle,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
+) -> (Size<Option<f32>>, Size<Option<f32>>) {
+    if sizing_mode != SizingMode::KeywordLimited {
+        return (min_size, max_size);
+    }
+    let is_unknown = known_dimensions.map(|dimension| dimension.is_none());
+    let min_style = style.min_size();
+    (
+        min_size.zip_map(is_unknown, |min, is_unknown| min.filter(|_| is_unknown)),
+        Size {
+            width: max_size.width.filter(|_| is_unknown.width && !is_content_limit(min_style.width)),
+            height: max_size.height.filter(|_| is_unknown.height && !is_content_limit(min_style.height)),
+        },
+    )
+}
+
+/// The size styles of a box with a sizing keyword in its `min_size` or `max_size`.
+///
+/// The box can not apply such limits itself, as they depend on its content and on the space around it. Its
+/// parent uses this to turn them into known dimensions. This is not for tables, which resolve their own width.
+/// Replaced elements and form controls are not supported.
+#[derive(Debug, Clone, Copy)]
+pub struct KeywordLimits {
+    /// The `min_size` style
+    min_style: Size<Dimension>,
+    /// The `max_size` style
+    max_style: Size<Dimension>,
+    /// The border-box size, where the style has a length or a percentage
+    pub(crate) size: Size<Option<f32>>,
+    /// The minimum border-box size, where the style has a length or a percentage
+    min_size: Size<Option<f32>>,
+    /// The maximum border-box size, where the style has a length or a percentage
+    max_size: Size<Option<f32>>,
+    /// The sum of the padding and border
+    padding_border: Size<f32>,
+    /// The part of `padding_border` that the size styles do not include
+    box_sizing_adjustment: Size<f32>,
+    /// The `aspect_ratio` style
+    aspect_ratio: Option<f32>,
+}
+
+impl KeywordLimits {
+    /// Whether a box has any such limits
+    #[inline(always)]
+    pub fn applies_to(style: &impl CoreStyle) -> bool {
+        let (min, max) = (style.min_size(), style.max_size());
+        (is_keyword_axis(min.width, max.width) || is_keyword_axis(min.height, max.height))
+            && !style.is_replaced()
+            && !style.is_compressible_replaced()
+    }
+
+    /// The limits of a box in a containing block of `parent_size`, or `None` if none of them is a sizing keyword
+    #[inline]
+    pub fn new(
+        style: &impl CoreStyle,
+        parent_size: Size<Option<f32>>,
+        calc: impl Fn(CalcHandle, f32) -> f32,
+    ) -> Option<Self> {
+        if !Self::applies_to(style) {
+            return None;
+        }
+        let padding = style.padding().resolve_or_zero(parent_size.width, &calc);
+        let border = style.border().resolve_or_zero(parent_size.width, &calc);
+        let padding_border = (padding + border).sum_axes();
+        let box_sizing_adjustment =
+            if style.box_sizing() == BoxSizing::ContentBox { padding_border } else { Size::ZERO };
+        let aspect_ratio = style.aspect_ratio();
+        let resolve = |size: Size<Dimension>| {
+            size.maybe_resolve(parent_size, &calc)
+                .maybe_apply_aspect_ratio(aspect_ratio)
+                .maybe_add(box_sizing_adjustment)
+        };
+        Some(Self {
+            min_style: style.min_size(),
+            max_style: style.max_size(),
+            // The ratio is applied to the limited size
+            size: style.size().maybe_resolve(parent_size, &calc).maybe_add(box_sizing_adjustment),
+            min_size: resolve(style.min_size()),
+            max_size: resolve(style.max_size()),
+            padding_border,
+            box_sizing_adjustment,
+            aspect_ratio,
+        })
+    }
+
+    /// Limit `width`, or if it is `None` the content's width in `auto_space`.
+    ///
+    /// `fit-content` is the content's width in `fit_space`. `stretch` is `stretch_width`: it behaves as the
+    /// initial value if that is not known.
+    pub(crate) fn limit_width(
+        &self,
+        width: Option<f32>,
+        auto_space: AvailableSpace,
+        fit_space: AvailableSpace,
+        stretch_width: Option<f32>,
+        mut measure: impl FnMut(AvailableSpace) -> f32,
+    ) -> f32 {
+        let mut resolve = |limit: Dimension| match limit.tag() {
+            CompactLength::MIN_CONTENT_TAG => Some(measure(AvailableSpace::MinContent)),
+            CompactLength::MAX_CONTENT_TAG => Some(measure(AvailableSpace::MaxContent)),
+            CompactLength::FIT_CONTENT_KEYWORD_TAG => Some(measure(fit_space)),
+            CompactLength::STRETCH_TAG => stretch_width,
+            _ => None,
+        };
+        // Next to a keyword, there can be a length that the aspect ratio transfers from the other axis
+        let min = resolve(self.min_style.width).maybe_max(self.min_size.width).or(self.min_size.width);
+        let max = resolve(self.max_style.width).maybe_min(self.max_size.width).or(self.max_size.width);
+        let width = width.unwrap_or_else(|| measure(auto_space));
+        f32_max(width.maybe_clamp(min, max), self.padding_border.width)
+    }
+
+    /// The minimum and maximum height, except for those that depend on the content
+    fn definite_height_limits(&self, stretch_height: Option<f32>) -> (Option<f32>, Option<f32>) {
+        let (min, max) = (self.min_size.height, self.max_size.height);
+        (
+            if self.min_style.height.is_stretch() { stretch_height.maybe_max(min).or(min) } else { min },
+            if self.max_style.height.is_stretch() { stretch_height.maybe_min(max).or(max) } else { max },
+        )
+    }
+
+    /// The limits on an automatic height that the box does not apply itself (see [`own_limits`])
+    pub(crate) fn automatic_height_limits(&self, stretch_height: Option<f32>) -> (Option<f32>, Option<f32>) {
+        let (min, max) = self.definite_height_limits(stretch_height);
+        (min, max.filter(|_| !is_content_limit(self.min_style.height)))
+    }
+
+    /// Limit `height`. `measure` returns the height of the content. Returns the result and whether it is definite.
+    /// It is `None` if the height is automatic and the box can limit it itself (see [`own_limits`]).
+    fn limit_height(
+        &self,
+        height: Option<f32>,
+        stretch_height: Option<f32>,
+        measure: impl FnOnce() -> f32,
+    ) -> (Option<f32>, bool) {
+        let (min, max) = (self.min_style.height, self.max_style.height);
+        let (min_size, max_size) = self.definite_height_limits(stretch_height);
+        // In the block axis, all of the content keywords are the height that `auto` gives the box, so they need
+        // no measurement if the height is automatic. That is essential: the box is laid out with the same height
+        // afterwards, and if floats prevent that from being cached, two layouts per level take exponential time.
+        let needs_content = if height.is_some() {
+            is_content_limit(min) || is_content_limit(max)
+        } else {
+            stretch_height.is_some() && (min.is_stretch() || max.is_stretch()) && !is_content_limit(min)
+        };
+        if !needs_content {
+            return (height.maybe_clamp(min_size, max_size).maybe_max(self.padding_border.height), true);
+        }
+        let content = measure();
+        let limited = height.unwrap_or(content).maybe_clamp(
+            if is_content_limit(min) { Some(content) } else { min_size },
+            if is_content_limit(max) { Some(content) } else { max_size },
+        );
+        let limited = f32_max(limited, self.padding_border.height);
+        // Percentages do not resolve against a height that comes from the content
+        let is_definite = height.is_some() && limited != content;
+        (if height.is_none() && limited == content { None } else { Some(limited) }, is_definite)
+    }
+
+    /// Set the known dimensions that a box is laid out or measured with to its limited size, which is computed
+    /// from its `size` style where they are not known yet.
+    ///
+    /// `inputs` are those that the box would have without the keywords. Its available width is what an automatic
+    /// width is computed from, and `fit_space` is the space that `fit-content` fits. `stretch_size` is the size
+    /// with which the margin box fills the containing block. `layout` lays out the box itself.
+    pub fn apply<Tree: ?Sized>(
+        &self,
+        tree: &mut Tree,
+        inputs: &mut LayoutInput,
+        fit_space: AvailableSpace,
+        stretch_size: Size<Option<f32>>,
+        mut layout: impl FnMut(&mut Tree, LayoutInput) -> LayoutOutput,
+    ) {
+        inputs.sizing_mode = SizingMode::KeywordLimited;
+        let mut known_dimensions = inputs.known_dimensions.or(self.size);
+        let measure = LayoutInput { run_mode: RunMode::ComputeSize, ..*inputs };
+        let adjustment = self.box_sizing_adjustment;
+        if let (Some(ratio), Size { width: None, height: Some(height) }) = (self.aspect_ratio, self.size) {
+            let (min, max) = self.definite_height_limits(stretch_size.height);
+            let height = f32_max(height.maybe_clamp(min, max), self.padding_border.height);
+            known_dimensions.width = Some((height - adjustment.height) * ratio + adjustment.width);
+        }
+
+        let auto_space = inputs.available_space.width;
+        let width =
+            self.limit_width(known_dimensions.width, auto_space, fit_space, stretch_size.width, |available_width| {
+                let inputs = LayoutInput {
+                    axis: RequestedAxis::Horizontal,
+                    known_dimensions: Size { width: None, height: known_dimensions.height },
+                    available_space: Size { width: available_width, ..inputs.available_space },
+                    ..measure
+                };
+                layout(tree, inputs).size.width
+            });
+        inputs.known_dimensions.width = Some(width);
+
+        if inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal {
+            return;
+        }
+        if let (Some(ratio), Size { width: Some(_), height: None }, None) =
+            (self.aspect_ratio, self.size, known_dimensions.height)
+        {
+            known_dimensions.height = Some((width - adjustment.width) / ratio + adjustment.height);
+        }
+        let (height, is_definite) = self.limit_height(known_dimensions.height, stretch_size.height, || {
+            let inputs = LayoutInput {
+                axis: RequestedAxis::Vertical,
+                known_dimensions: Size { width: Some(width), height: None },
+                ..measure
+            };
+            layout(tree, inputs).size.height
+        });
+        inputs.known_dimensions.height = height;
+        inputs.known_dimensions_are_definite.height &= is_definite;
+    }
 }

@@ -138,6 +138,26 @@ impl BlockContext<'_> {
         }
     }
 
+    /// A copy of this context that places floats in `bfc`, next to copies of the floats of this one
+    fn copy_into<'bfc>(&self, bfc: &'bfc mut BlockFormattingContext) -> BlockContext<'bfc> {
+        #[cfg(feature = "float_layout")]
+        {
+            bfc.float_context = self.bfc.float_context.clone();
+        }
+        BlockContext {
+            bfc,
+            y_offset: self.y_offset,
+            insets: self.insets,
+            content_box_insets: self.content_box_insets,
+            float_content_contribution: self.float_content_contribution,
+            is_root: self.is_root,
+            #[cfg(feature = "float_layout")]
+            adjoining_floats: self.adjoining_floats,
+            #[cfg(feature = "float_layout")]
+            top_adjoining_floats: self.top_adjoining_floats,
+        }
+    }
+
     /// Returns whether this block is the root block of it's Block Formatting Context
     pub fn is_bfc_root(&self) -> bool {
         self.is_root
@@ -324,7 +344,7 @@ use super::common::alignment::{apply_alignment_fallback, child_first_baseline, c
 use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
-use super::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+use super::common::sizing_keyword::{KeywordLimits, SizingKeywordResolution, own_limits, resolve_sizing_keyword};
 
 /// Per-child data that is accumulated and modified over the course of the layout algorithm
 struct BlockItem {
@@ -363,6 +383,9 @@ struct BlockItem {
     /// keywords are all equal to the content size, which is what an auto height already
     /// resolves to.
     size_style: Size<Dimension>,
+
+    /// Whether the item has [`KeywordLimits`], which `min_size` and `max_size` leave out
+    has_keyword_limits: bool,
 
     /// The base size of this item
     size: Size<Option<f32>>,
@@ -453,6 +476,7 @@ pub fn compute_block_layout(
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
+    let (min_size, max_size) = own_limits(inputs.sizing_mode, known_dimensions, &style, min_size, max_size);
     let clamped_style_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()
@@ -577,6 +601,7 @@ fn compute_inner(
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
+    let (min_size, max_size) = own_limits(inputs.sizing_mode, known_dimensions, &style, min_size, max_size);
 
     // css-sizing-4: a definite size in one axis transfers through `aspect-ratio`
     // to make the other definite. Deriving it from `known_dimensions` self-gates
@@ -591,7 +616,11 @@ fn compute_inner(
     };
     let percentage_basis_dimensions = Size {
         width: known_dimensions.width,
-        height: known_dimensions.height.filter(|_| inputs.known_dimensions_are_definite.height),
+        height: known_dimensions
+            .height
+            .filter(|_| inputs.known_dimensions_are_definite.height)
+            // A height that the content limits is still the specified one for percentages
+            .or(if inputs.sizing_mode == SizingMode::KeywordLimited { size.height } else { None }),
     };
     let container_content_box_size = percentage_basis_dimensions.maybe_sub(content_box_inset.sum_axes());
 
@@ -975,6 +1004,14 @@ fn generate_item_list(
             let is_scroll_container = overflow.x.is_scroll_container() || overflow.y.is_scroll_container();
             let contain = child_style.contain();
 
+            let has_keyword_limits = !is_table && KeywordLimits::applies_to(&child_style);
+            let style_size = child_style.size().maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis));
+            let mut size = style_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
+            if has_keyword_limits && style_size.height.is_none() {
+                // The ratio is applied to the limited width
+                size.height = None;
+            }
+
             let is_in_same_bfc: bool = is_block
                 && !is_table
                 && !child_style.is_replaced()
@@ -996,11 +1033,8 @@ fn generate_item_list(
                 #[cfg(feature = "float_layout")]
                 clear: child_style.clear(),
                 size_style: child_style.size(),
-                size: child_style
-                    .size()
-                    .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
+                has_keyword_limits,
+                size,
                 min_size: child_style
                     .min_size()
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
@@ -1093,7 +1127,7 @@ fn resolve_relative_offset(
 /// Compute the content-based width in the case that the width of the container is not known
 #[inline]
 fn determine_content_based_container_width(
-    tree: &mut impl LayoutPartialTree,
+    tree: &mut impl LayoutBlockContainer,
     items: &[BlockItem],
     available_width: AvailableSpace,
 ) -> f32 {
@@ -1104,12 +1138,33 @@ fn determine_content_based_container_width(
     let mut float_contribution = FloatIntrinsicWidthCalculator::new(available_width);
     for item in items.iter().filter(|item| !item.position.is_out_of_flow()) {
         // A table resolves its own width, as its content can make it wider than its width and max-width
-        let known_dimensions =
+        let mut known_dimensions =
             if item.is_table { Size::NONE } else { item.size.maybe_clamp(item.min_size, item.max_size) };
 
         // Percentages count as zero until the width is known (css-sizing-3, 5.2.1)
         let item_x_margin_sum =
             item.margin.resolve_or_zero(None, |val, basis| tree.calc(val, basis)).horizontal_axis_sum();
+        if let Some(limits) = keyword_limits(tree, item, Size::NONE) {
+            let fit_space = available_space.width.maybe_sub(item_x_margin_sum);
+            let auto_space =
+                match resolve_sizing_keyword(item.size_style.width, None, None, |val, basis| tree.calc(val, basis)) {
+                    Some(SizingKeywordResolution::Measure(available_width)) => available_width,
+                    _ => fit_space,
+                };
+            // `stretch` depends on the width that is being computed, so it is left out
+            let width = limits.limit_width(item.size.width, auto_space, fit_space, None, |available_width| {
+                tree.measure_child_size(
+                    item.node_id,
+                    Size { width: None, height: known_dimensions.height },
+                    Size::NONE,
+                    Size { width: available_width, height: available_space.height },
+                    SizingMode::KeywordLimited,
+                    crate::AbsoluteAxis::Horizontal,
+                    if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
+                )
+            });
+            known_dimensions.width = Some(width);
+        }
         let width = known_dimensions.width.unwrap_or_else(|| {
             let item_available_width =
                 match resolve_sizing_keyword(item.size_style.width, None, None, |val, basis| tree.calc(val, basis)) {
@@ -1157,6 +1212,38 @@ fn determine_content_based_container_width(
     max_child_width
 }
 
+/// The item's [`KeywordLimits`], if it has any
+#[inline(always)]
+fn keyword_limits(
+    tree: &impl LayoutBlockContainer,
+    item: &BlockItem,
+    parent_size: Size<Option<f32>>,
+) -> Option<KeywordLimits> {
+    if !item.has_keyword_limits {
+        return None;
+    }
+    KeywordLimits::new(&tree.get_block_child_style(item.node_id), parent_size, |val, basis| tree.calc(val, basis))
+}
+
+/// Measure the content of an in-flow item for its [`KeywordLimits`]. `y` and `insets` are those of the item's
+/// context within `block_ctx`.
+fn measure_limited_item(
+    tree: &mut impl LayoutBlockContainer,
+    item: &BlockItem,
+    inputs: LayoutInput,
+    block_ctx: &BlockContext<'_>,
+    y: f32,
+    insets: FloatInsets,
+) -> LayoutOutput {
+    if !item.is_in_same_bfc || inputs.axis == RequestedAxis::Horizontal {
+        return tree.compute_child_layout(item.node_id, inputs);
+    }
+    // Its floats are placed in a copy of the context, since the item is laid out again
+    let mut bfc = BlockFormattingContext::new();
+    let mut ctx = block_ctx.copy_into(&mut bfc);
+    tree.compute_block_child_layout(item.node_id, inputs, Some(&mut ctx.sub_context(y, insets)))
+}
+
 /// Resolve the known dimensions an in-flow block-level item is laid out with
 #[allow(clippy::too_many_arguments)]
 fn block_item_known_dimensions(
@@ -1187,6 +1274,7 @@ fn block_item_known_dimensions(
         // Items with a sizing keyword width (min-content, max-content, fit-content,
         // fit-content(...), stretch) resolve their width either directly or by measuring
         // the item under the corresponding available space constraint
+        let sizing_mode = if item.has_keyword_limits { SizingMode::KeywordLimited } else { SizingMode::InherentSize };
         let keyword_width =
             resolve_sizing_keyword(width_style, Some(stretch_width), Some(container_inner_width), |val, basis| {
                 tree.calc(val, basis)
@@ -1198,7 +1286,7 @@ fn block_item_known_dimensions(
                     Size::NONE,
                     parent_size,
                     Size { width: item_available_width, height: AvailableSpace::MaxContent },
-                    SizingMode::InherentSize,
+                    sizing_mode,
                     crate::AbsoluteAxis::Horizontal,
                     // Must match the value passed when laying the item out (see `Cache`)
                     if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
@@ -1349,16 +1437,30 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     // The margins of a float never collapse
                     Line::FALSE,
                 );
-                let mut item_layout = tree.perform_child_layout(
-                    item.node_id,
-                    Size { width: item_known_width, height: item_known_height },
+                let mut inputs = LayoutInput {
+                    known_dimensions: Size { width: item_known_width, height: item_known_height },
+                    known_dimensions_are_definite: Size { width: true, height: true },
                     parent_size,
-                    Size { width: item_available_width, height: AvailableSpace::MaxContent },
-                    SizingMode::InherentSize,
+                    available_space: Size { width: item_available_width, height: AvailableSpace::MaxContent },
+                    sizing_mode: SizingMode::InherentSize,
+                    axis: RequestedAxis::Both,
+                    run_mode: RunMode::PerformLayout,
                     // A float establishes a new block formatting context: its margins do not
                     // collapse with the margins of its children
-                    Line::FALSE,
-                );
+                    vertical_margins_are_collapsible: Line::FALSE,
+                };
+                if let Some(limits) = keyword_limits(tree, item, parent_size) {
+                    let stretch_size = Size {
+                        width: Some(available_width),
+                        height: container_percentage_resolution_height
+                            .map(|height| f32_max(height - item_non_auto_margin.vertical_axis_sum(), 0.0)),
+                    };
+                    let fit_space = AvailableSpace::Definite(available_width);
+                    limits.apply(tree, &mut inputs, fit_space, stretch_size, |tree, inputs| {
+                        tree.compute_child_layout(item.node_id, inputs)
+                    });
+                }
+                let mut item_layout = tree.compute_child_layout(item.node_id, inputs);
                 item.oof_candidates = item_layout.oof_candidates.take();
                 let margin_box = item_layout.size + item_non_auto_margin.sum_axes();
 
@@ -1461,27 +1563,57 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 _ => Some(justify_self),
             };
 
+            // The insets of the item's block context, given its width
+            // TODO: account for auto margins
+            let inset_left = item_non_auto_margin.left + content_box_inset.left;
+            let insets_of = |width: f32| FloatInsets::new(inset_left, container_outer_width - width - inset_left);
+
+            let stretch_height = resolve_stretch_height(
+                Dimension::stretch(),
+                container_percentage_resolution_height,
+                item_non_auto_margin,
+                children_margins_adjoin_own_edges,
+            );
+            // An automatic height is limited in the output of a measurement. Measuring the item before as well
+            // would take exponential time where floats prevent that from being cached.
+            let limits_measured_height = item.has_keyword_limits
+                && item.is_in_same_bfc
+                && run_mode == RunMode::ComputeSize
+                && item.size.height.is_none();
+
             // The inputs to lay the item out with, given the stretch width available to it
-            let item_inputs = |tree: &mut Tree, stretch_width: f32| LayoutInput {
-                run_mode,
-                sizing_mode: SizingMode::InherentSize,
-                axis: RequestedAxis::Both,
-                known_dimensions: block_item_known_dimensions(
-                    tree,
-                    item,
-                    stretch_width,
-                    container_inner_width,
-                    container_percentage_resolution_height,
-                    item_non_auto_margin,
-                    children_margins_adjoin_own_edges,
+            let item_inputs = |tree: &mut Tree, axis, stretch_width: f32, block_ctx: &BlockContext<'_>, y: f32| {
+                let mut inputs = LayoutInput {
+                    run_mode: if axis == RequestedAxis::Both { run_mode } else { RunMode::ComputeSize },
+                    sizing_mode: SizingMode::InherentSize,
+                    axis,
+                    known_dimensions: block_item_known_dimensions(
+                        tree,
+                        item,
+                        stretch_width,
+                        container_inner_width,
+                        container_percentage_resolution_height,
+                        item_non_auto_margin,
+                        children_margins_adjoin_own_edges,
+                        parent_size,
+                        is_stretch,
+                        non_stretch_justify_self.is_some(),
+                    ),
+                    known_dimensions_are_definite: Size { width: true, height: true },
                     parent_size,
-                    is_stretch,
-                    non_stretch_justify_self.is_some(),
-                ),
-                known_dimensions_are_definite: Size { width: true, height: true },
-                parent_size,
-                available_space: available_space.map_width(|_| AvailableSpace::Definite(stretch_width)),
-                vertical_margins_are_collapsible: if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
+                    available_space: available_space.map_width(|_| AvailableSpace::Definite(stretch_width)),
+                    vertical_margins_are_collapsible: if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
+                };
+                if let Some(limits) = keyword_limits(tree, item, parent_size) {
+                    let stretch_height = if limits_measured_height { None } else { stretch_height };
+                    let stretch_size = Size { width: Some(stretch_width), height: stretch_height };
+                    let fit_space = AvailableSpace::Definite(stretch_width);
+                    limits.apply(tree, &mut inputs, fit_space, stretch_size, |tree, inputs| {
+                        let insets = insets_of(inputs.known_dimensions.width.unwrap_or(0.0));
+                        measure_limited_item(tree, item, inputs, block_ctx, y, insets)
+                    });
+                }
+                inputs
             };
 
             let mut y_margin_offset: f32 = 0.0;
@@ -1522,15 +1654,23 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                         let min_height = item
                             .size
                             .height
+                            // Keywords can limit it, so it is only known from the layout below
+                            .filter(|_| !item.has_keyword_limits)
                             .maybe_clamp(item.min_size.height, item.max_size.height)
                             .or(item.min_size.height)
                             .unwrap_or(0.0)
                             .max(item.padding_border_sum.height);
-                        let fits_in_slot = |slot: &BfcSlot| {
+                        let fits_in_slot = |tree: &mut Tree, slot: &BfcSlot| {
+                            let stretch_width = slot.stretch_width.max(min_auto_width).max(0.0);
+                            if item.has_keyword_limits {
+                                let axis = RequestedAxis::Horizontal;
+                                let inputs = item_inputs(tree, axis, stretch_width, block_ctx, min_y);
+                                return inputs.known_dimensions.width <= Some(slot.border_width + FIT_TOLERANCE);
+                            }
                             let width = item
                                 .size
                                 .width
-                                .unwrap_or(slot.stretch_width.max(min_auto_width).max(0.0))
+                                .unwrap_or(stretch_width)
                                 .maybe_clamp(item.min_size.width, item.max_size.width)
                                 // The border box is never narrower than its padding and borders
                                 .max(item.padding_border_sum.width);
@@ -1555,7 +1695,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                             }
                             let mut stretch_width = slot.stretch_width.max(min_auto_width).max(0.0);
                             loop {
-                                let inputs = item_inputs(tree, stretch_width);
+                                let inputs = item_inputs(tree, RequestedAxis::Both, stretch_width, block_ctx, min_y);
                                 let Size { width, height } = tree.compute_child_layout(item.node_id, inputs).size;
                                 if check_laid_out_width && width > slot.border_width + FIT_TOLERANCE {
                                     return None;
@@ -1571,7 +1711,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                                     item.clear,
                                     after,
                                 );
-                                if !fits_in_slot(&slot) {
+                                if !fits_in_slot(tree, &slot) {
                                     return None;
                                 }
                                 let narrower_stretch_width = slot.stretch_width.max(min_auto_width).max(0.0);
@@ -1596,7 +1736,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                                 slot_segment,
                             );
                             let Some(segment_id) = slot.segment_id else { break slot };
-                            if fits_in_slot(&slot) {
+                            if fits_in_slot(tree, &slot) {
                                 if let Some(slot) = fit_to_slot(tree, slot, slot_segment) {
                                     break slot;
                                 }
@@ -1630,14 +1770,19 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 }
             };
 
-            let inputs = item_inputs(tree, stretch_width);
-
             #[cfg(feature = "float_layout")]
             let clear_threshold = block_ctx.cleared_threshold(item.clear);
             #[cfg(feature = "float_layout")]
             let clear_pos = clear_threshold.unwrap_or(f32::NEG_INFINITY);
             #[cfg(not(feature = "float_layout"))]
             let clear_pos = f32::NEG_INFINITY;
+
+            // The child's position is estimated from its top margin collapsed with the preceding margins (the
+            // child's own collapsed-through margins are not yet known).
+            let estimated_y = committed_y_offset
+                + active_collapsible_margin_set.collapse_with_margin(item_non_auto_margin.top).resolve();
+            let estimated_y = estimated_y.max(clear_pos);
+            let inputs = item_inputs(tree, RequestedAxis::Both, stretch_width, block_ctx, estimated_y);
 
             // The height consumed by floats within a same-BFC child, relative to the child's
             // border-top. Added to the parent's contribution once the child's position is known.
@@ -1649,16 +1794,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 // measure function rather than stretch-sized)
                 let width = inputs.known_dimensions.width.unwrap_or(stretch_width).max(item.padding_border_sum.width);
 
-                // TODO: account for auto margins
-                let inset_left = item_non_auto_margin.left + content_box_inset.left;
-                let inset_right = container_outer_width - width - inset_left;
-                let insets = FloatInsets::new(inset_left, inset_right);
-
-                // Compute child layout. The child's position is estimated from its top margin collapsed with
-                // the preceding margins (the child's own collapsed-through margins are not yet known).
-                let estimated_y = committed_y_offset
-                    + active_collapsible_margin_set.collapse_with_margin(item_non_auto_margin.top).resolve();
-                let mut child_block_ctx = block_ctx.sub_context(estimated_y.max(clear_pos), insets);
+                let mut child_block_ctx = block_ctx.sub_context(estimated_y, insets_of(width));
                 let output = tree.compute_block_child_layout(item.node_id, inputs, Some(&mut child_block_ctx));
 
                 // Extract float contribution from child block context
@@ -1675,6 +1811,18 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             } else {
                 tree.compute_child_layout(item.node_id, inputs)
             };
+            if limits_measured_height {
+                if let Some(limits) = keyword_limits(tree, item, parent_size) {
+                    let (min, max) = limits.automatic_height_limits(stretch_height);
+                    let height = item_layout.size.height.maybe_clamp(min, max).max(item.padding_border_sum.height);
+                    if height != item_layout.size.height {
+                        // The margin of the last child stays inside
+                        item_layout.size.height = height;
+                        item_layout.bottom_margin = CollapsibleMarginSet::ZERO;
+                        item_layout.margins_can_collapse_through = false;
+                    }
+                }
+            }
             item.oof_candidates = item_layout.oof_candidates.take();
             let final_size = item_layout.size;
 

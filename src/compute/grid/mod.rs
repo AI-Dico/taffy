@@ -2,6 +2,7 @@
 //! <https://www.w3.org/TR/css-grid-1>
 #[cfg(feature = "content_size")]
 use super::common::scrollable_overflow::{ScrollableOverflowContainer, finalize_scrollable_overflow};
+use super::common::sizing_keyword::own_limits;
 use crate::geometry::{AbsoluteAxis, AbstractAxis, InBothAbsAxis};
 use crate::geometry::{Line, Point, Rect, Size};
 use crate::style::{AlignContent, AlignItems, AvailableSpace, Contain, ContainingBlockClaims, Overflow};
@@ -137,6 +138,7 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
+    let (min_size, max_size) = own_limits(inputs.sizing_mode, known_dimensions, style, min_size, max_size);
     let preferred_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()
