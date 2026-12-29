@@ -449,6 +449,31 @@ pub fn compute_block_layout(
     inputs: LayoutInput,
     block_ctx: Option<&mut BlockContext<'_>>,
 ) -> LayoutOutput {
+    compute_block_layout_inner(tree, node_id, inputs, block_ctx, None)
+}
+
+/// Measure a block container that establishes a block formatting context, and get the layouts that its
+/// children would have. Unlike a full layout, this leaves the layouts of its descendants alone. There
+/// are no children in the result if the inputs give the size of the container.
+pub fn measure_block_children(
+    tree: &mut impl LayoutBlockContainer,
+    node_id: NodeId,
+    inputs: LayoutInput,
+) -> (LayoutOutput, Vec<(NodeId, Layout)>) {
+    let mut children = Vec::new();
+    let inputs = LayoutInput { run_mode: RunMode::ComputeSize, ..inputs };
+    let output = compute_block_layout_inner(tree, node_id, inputs, None, Some(&mut children));
+    (output, children)
+}
+
+/// See [`compute_block_layout`] and [`measure_block_children`]
+fn compute_block_layout_inner(
+    tree: &mut impl LayoutBlockContainer,
+    node_id: NodeId,
+    inputs: LayoutInput,
+    block_ctx: Option<&mut BlockContext<'_>>,
+    measured_children: Option<&mut Vec<(NodeId, Layout)>>,
+) -> LayoutOutput {
     let LayoutInput { known_dimensions, parent_size, run_mode, .. } = inputs;
     let style = tree.get_block_container_style(node_id);
 
@@ -492,6 +517,10 @@ pub fn compute_block_layout(
         Size::NONE
     };
 
+    // Whether the known height comes from measuring the content for a sizing keyword
+    let has_measured_height = inputs.sizing_mode == SizingMode::KeywordLimited
+        && (style.min_size().height.is_sizing_keyword() || style.max_size().height.is_sizing_keyword());
+
     drop(style);
 
     // If both min and max in a given axis are set and max <= min then this determines the size in that axis
@@ -506,9 +535,8 @@ pub fn compute_block_layout(
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
     // is ComputeSize (and thus the container's size is all that we're interested in). The height of the formatting
     // context around it also depends on its floats and on the margins that collapse through its top edge.
-    // A box limited by sizing keywords has been measured already: doing so again would take exponential time.
-    let is_in_outer_bfc =
-        block_ctx.is_some() && !establishes_new_bfc && inputs.sizing_mode != SizingMode::KeywordLimited;
+    // Measuring it again for them if that has been done for a keyword would take exponential time.
+    let is_in_outer_bfc = block_ctx.is_some() && !establishes_new_bfc && !has_measured_height;
     if run_mode == RunMode::ComputeSize {
         if let Size { width: Some(width), height: Some(height) } = styled_based_known_dimensions {
             if inputs.requested_baselines.is_empty() && !is_in_outer_bfc {
@@ -532,6 +560,7 @@ pub fn compute_block_layout(
             node_id,
             LayoutInput { known_dimensions: styled_based_known_dimensions, ..inputs },
             inherited_bfc,
+            measured_children,
         ),
         _ => {
             let mut root_bfc = BlockFormattingContext::new();
@@ -541,6 +570,7 @@ pub fn compute_block_layout(
                 node_id,
                 LayoutInput { known_dimensions: styled_based_known_dimensions, ..inputs },
                 &mut root_ctx,
+                measured_children,
             )
         }
     };
@@ -559,6 +589,7 @@ fn compute_inner(
     node_id: NodeId,
     inputs: LayoutInput,
     #[allow(unused_mut)] mut block_ctx: &mut BlockContext<'_>,
+    measured_children: Option<&mut Vec<(NodeId, Layout)>>,
 ) -> LayoutOutput {
     let LayoutInput {
         known_dimensions, parent_size, available_space, run_mode, vertical_margins_are_collapsible, ..
@@ -673,6 +704,9 @@ fn compute_inner(
     let text_align = style.text_align();
     let align_content = style.align_content();
     let justify_items = style.justify_items();
+    // See `compute_block_layout_inner`
+    let has_measured_height = inputs.sizing_mode == SizingMode::KeywordLimited
+        && (style.min_size().height.is_sizing_keyword() || style.max_size().height.is_sizing_keyword());
     drop(style);
 
     // 1. Generate items
@@ -688,8 +722,7 @@ fn compute_inner(
 
     // Short-circuit if computing size and both dimensions known (unless baselines were requested or the
     // children affect the formatting context around it, which requires laying out the children)
-    let is_in_outer_bfc =
-        !block_ctx.is_bfc_root() && !establishes_new_bfc && inputs.sizing_mode != SizingMode::KeywordLimited;
+    let is_in_outer_bfc = !block_ctx.is_bfc_root() && !establishes_new_bfc && !has_measured_height;
     if let (RunMode::ComputeSize, Some(container_outer_height)) = (run_mode, known_dimensions.height) {
         if requested_baselines.is_empty() && !is_in_outer_bfc {
             return LayoutOutput::from_outer_size(Size {
@@ -852,14 +885,20 @@ fn compute_inner(
         #[cfg(feature = "content_size")]
         scrollable_overflow_rect: crate::tree::ScrollableOverflow::ZERO,
         baselines,
+        // The parent adds the box's own margins. Where they can't collapse with those of the children they
+        // are left out here, as the size alone can be cached in a measurement.
         top_margin: if own_margins_collapse_with_children.start {
             first_child_top_margin_set
+        } else if !vertical_margins_are_collapsible.start {
+            CollapsibleMarginSet::ZERO
         } else {
             let margin_top = raw_margin.top.resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis));
             CollapsibleMarginSet::from_margin(margin_top)
         },
         bottom_margin: if own_bottom_margin_collapses_with_children {
             last_child_bottom_margin_set
+        } else if !vertical_margins_are_collapsible.end {
+            CollapsibleMarginSet::ZERO
         } else {
             let margin_bottom =
                 raw_margin.bottom.resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis));
@@ -875,6 +914,9 @@ fn compute_inner(
     // Note: it is important that we return the margin-collapsing related outputs here as Parent block containers
     // rely on the `top_margin`/`bottom_margin` of their children to compute their own intrinsic height.
     if run_mode == RunMode::ComputeSize {
+        if let Some(children) = measured_children {
+            children.extend(items.iter().filter_map(|item| Some((item.node_id, item.final_layout?))));
+        }
         return output;
     }
 

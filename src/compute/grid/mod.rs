@@ -1310,6 +1310,7 @@ fn determine_container_baselines<Tree: LayoutGridContainer>(
 
     // An item's top edge (excluding any relative offset, which does not affect baselines), height and
     // baselines relative to its top edge
+    let container_requested = requested;
     let mut measured_subgrids: Vec<(usize, (f32, f32, Baselines))> = Vec::new();
     let mut item_baselines = |tree: &mut Tree, item_index: usize, requested: RequestedBaselines| {
         let item = &items[item_index];
@@ -1321,7 +1322,10 @@ fn determine_container_baselines<Tree: LayoutGridContainer>(
             return *measured;
         }
         let subgrid = subgrids.iter().find(|subgrid| subgrid.item_index == item_index);
-        let requested = if subgrid.is_some() { RequestedBaselines::BOTH } else { requested };
+        // Asking for them one by one would take exponential time where nested containers need both
+        let both = subgrid.is_some()
+            || (container_requested == RequestedBaselines::BOTH && requested != RequestedBaselines::NONE);
+        let requested = if both { RequestedBaselines::BOTH } else { requested };
         let grid_area = item_grid_area(item, rows, columns, direction);
         let (_, y_position, height, baselines) = align_and_position_item(
             tree,

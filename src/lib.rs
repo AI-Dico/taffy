@@ -114,7 +114,7 @@ pub use crate::compute::{
 pub use crate::compute::{SubgridContext, compute_grid_layout, compute_subgrid_layout};
 #[cfg(feature = "block_layout")]
 #[doc(inline)]
-pub use crate::compute::{compute_block_align_content_offset, compute_block_layout};
+pub use crate::compute::{compute_block_align_content_offset, compute_block_layout, measure_block_children};
 #[doc(inline)]
 pub use crate::style::Style;
 #[cfg(feature = "taffy_tree")]

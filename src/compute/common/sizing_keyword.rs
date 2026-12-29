@@ -4,7 +4,7 @@ use crate::geometry::{AbsoluteAxis, Line, Rect, Size};
 use crate::style::AvailableSpace;
 use crate::style::CalcHandle;
 use crate::style::{BoxSizing, CoreStyle};
-use crate::tree::{LayoutInput, LayoutOutput, RequestedAxis, RunMode};
+use crate::tree::{LayoutInput, LayoutOutput, RequestedAxis, RequestedBaselines, RunMode};
 use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, NodeId, SizingMode};
 use crate::util::sys::f32_max;
 use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
@@ -376,7 +376,8 @@ impl KeywordLimits {
     ) {
         inputs.sizing_mode = SizingMode::KeywordLimited;
         let mut known_dimensions = inputs.known_dimensions.or(self.size);
-        let measure = LayoutInput { run_mode: RunMode::ComputeSize, ..*inputs };
+        let measure =
+            LayoutInput { run_mode: RunMode::ComputeSize, requested_baselines: RequestedBaselines::NONE, ..*inputs };
         let adjustment = self.box_sizing_adjustment;
         if let (Some(ratio), Size { width: None, height: Some(height) }) = (self.aspect_ratio, self.size) {
             let (min, max) = self.definite_height_limits(stretch_size.height);

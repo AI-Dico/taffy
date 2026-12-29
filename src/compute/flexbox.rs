@@ -2776,11 +2776,15 @@ fn determine_container_baselines(
 ) -> Baselines {
     Baselines::new(
         if requested.first() {
-            determine_container_baseline(tree, flex_lines, constants, run_mode, false)
+            determine_container_baseline(tree, flex_lines, constants, run_mode, false, requested)
         } else {
             None
         },
-        if requested.last() { determine_container_baseline(tree, flex_lines, constants, run_mode, true) } else { None },
+        if requested.last() {
+            determine_container_baseline(tree, flex_lines, constants, run_mode, true, requested)
+        } else {
+            None
+        },
     )
 }
 
@@ -2791,6 +2795,7 @@ fn determine_container_baseline(
     constants: &AlgoConstants,
     run_mode: RunMode,
     is_last: bool,
+    container_requested: RequestedBaselines,
 ) -> Option<f32> {
     // The startmost (or endmost) line in visual order: for wrap-reverse containers the cross axis
     // is flipped, so the startmost line is the last line in flex-line order rather than the first.
@@ -2803,6 +2808,9 @@ fn determine_container_baseline(
     let dir = constants.dir;
     let requested = if is_last { RequestedBaselines::LAST } else { RequestedBaselines::FIRST };
     let item_baselines = |tree: &mut _, item_index: usize, requested: RequestedBaselines| {
+        // Asking for them one by one would take exponential time where nested containers need both
+        let both = container_requested == RequestedBaselines::BOTH && requested != RequestedBaselines::NONE;
+        let requested = if both { RequestedBaselines::BOTH } else { requested };
         item_baselines(tree, flex_lines, line_index, item_index, constants, run_mode, requested)
     };
     // The startmost (or endmost) item in visual order
