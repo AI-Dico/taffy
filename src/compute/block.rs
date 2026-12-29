@@ -504,10 +504,14 @@ pub fn compute_block_layout(
         known_dimensions.or(min_max_definite_size).or(clamped_style_size).maybe_max(padding_border_size);
 
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
-    // is ComputeSize (and thus the container's size is all that we're interested in)
+    // is ComputeSize (and thus the container's size is all that we're interested in). The height of the formatting
+    // context around it also depends on its floats and on the margins that collapse through its top edge.
+    // A box limited by sizing keywords has been measured already: doing so again would take exponential time.
+    let is_in_outer_bfc =
+        block_ctx.is_some() && !establishes_new_bfc && inputs.sizing_mode != SizingMode::KeywordLimited;
     if run_mode == RunMode::ComputeSize {
         if let Size { width: Some(width), height: Some(height) } = styled_based_known_dimensions {
-            if inputs.requested_baselines.is_empty() {
+            if inputs.requested_baselines.is_empty() && !is_in_outer_bfc {
                 return LayoutOutput::from_outer_size(Size { width, height });
             }
         }
@@ -682,10 +686,12 @@ fn compute_inner(
         intrinsic_width.maybe_clamp(min_size.width, max_size.width).maybe_max(Some(padding_border_size.width))
     });
 
-    // Short-circuit if computing size and both dimensions known (unless baselines were requested,
-    // which requires laying out the children)
+    // Short-circuit if computing size and both dimensions known (unless baselines were requested or the
+    // children affect the formatting context around it, which requires laying out the children)
+    let is_in_outer_bfc =
+        !block_ctx.is_bfc_root() && !establishes_new_bfc && inputs.sizing_mode != SizingMode::KeywordLimited;
     if let (RunMode::ComputeSize, Some(container_outer_height)) = (run_mode, known_dimensions.height) {
-        if requested_baselines.is_empty() {
+        if requested_baselines.is_empty() && !is_in_outer_bfc {
             return LayoutOutput::from_outer_size(Size {
                 width: container_outer_width,
                 height: container_outer_height,

@@ -15,6 +15,7 @@ mod hand_written {
     mod floats;
     mod grid_percentage_rerun;
     mod initial_containing_block;
+    mod known_size_in_outer_bfc;
     mod measure;
     mod min_max_overrides;
     mod min_max_sizing_keywords;
