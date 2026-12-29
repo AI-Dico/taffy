@@ -1444,7 +1444,9 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     available_space: Size { width: item_available_width, height: AvailableSpace::MaxContent },
                     sizing_mode: SizingMode::InherentSize,
                     axis: RequestedAxis::Both,
-                    run_mode: RunMode::PerformLayout,
+                    // Laying it out in full for each measurement as well would take exponential time
+                    // for nested floats, as the height of the parent is only known in the end
+                    run_mode,
                     // A float establishes a new block formatting context: its margins do not
                     // collapse with the margins of its children
                     vertical_margins_are_collapsible: Line::FALSE,
@@ -1678,26 +1680,37 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                         };
 
                         // The item may be taller than its minimum height, and so extend down beside
-                        // further floats that narrow the slot. Lay it out (with the same inputs as
-                        // its final layout, so that it is cached) and narrow the slot to the floats
-                        // beside its height until its height no longer reaches further floats. Like
-                        // Gecko and Servo, only retry when the slot gets strictly narrower: slot widths
-                        // come from float edges, so this terminates.
+                        // further floats that narrow the slot. Measure it and narrow the slot to the
+                        // floats beside its height until its height no longer reaches further floats.
+                        // Like Gecko and Servo, only retry when the slot gets strictly narrower: slot
+                        // widths come from float edges, so this terminates. A full layout for each slot
+                        // would take exponential time for nested items.
                         // An item that resolves its own width (a table or replaced box that isn't
                         // stretched) may be laid out wider than the width tested by `fits_in_slot`
                         // (e.g. a table is never narrower than its min-content width), so its
-                        // laid-out width is checked against the slot too.
+                        // measured width is checked against the slot too.
                         // Returns `None` if the item doesn't fit beside the floats at this position.
-                        let check_laid_out_width = (item.is_table || item.is_compressible_replaced) && !is_stretch;
+                        let check_measured_width = (item.is_table || item.is_compressible_replaced) && !is_stretch;
                         let fit_to_slot = |tree: &mut Tree, mut slot: BfcSlot, after: Option<usize>| {
-                            if slot.height == f32::INFINITY && !check_laid_out_width {
+                            let mut stretch_width = slot.stretch_width.max(min_auto_width).max(0.0);
+                            if check_measured_width {
+                                // The width alone doesn't need the item's rows and lines to be laid out
+                                let axis = RequestedAxis::Horizontal;
+                                let inputs = item_inputs(tree, axis, stretch_width, block_ctx, min_y);
+                                let width = tree.compute_child_layout(item.node_id, inputs).size.width;
+                                if width > slot.border_width + FIT_TOLERANCE {
+                                    return None;
+                                }
+                            }
+                            if slot.height == f32::INFINITY {
                                 return Some(slot);
                             }
-                            let mut stretch_width = slot.stretch_width.max(min_auto_width).max(0.0);
                             loop {
-                                let inputs = item_inputs(tree, RequestedAxis::Both, stretch_width, block_ctx, min_y);
+                                let mut inputs =
+                                    item_inputs(tree, RequestedAxis::Both, stretch_width, block_ctx, min_y);
+                                inputs.run_mode = RunMode::ComputeSize;
                                 let Size { width, height } = tree.compute_child_layout(item.node_id, inputs).size;
-                                if check_laid_out_width && width > slot.border_width + FIT_TOLERANCE {
+                                if check_measured_width && width > slot.border_width + FIT_TOLERANCE {
                                     return None;
                                 }
                                 if height <= slot.height {
@@ -1716,7 +1729,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                                 }
                                 let narrower_stretch_width = slot.stretch_width.max(min_auto_width).max(0.0);
                                 if narrower_stretch_width >= stretch_width {
-                                    if check_laid_out_width && width > slot.border_width + FIT_TOLERANCE {
+                                    if check_measured_width && width > slot.border_width + FIT_TOLERANCE {
                                         return None;
                                     }
                                     return Some(slot);
