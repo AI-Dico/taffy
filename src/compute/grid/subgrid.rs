@@ -16,8 +16,8 @@ use crate::style::{
 };
 use crate::sys::Vec;
 use crate::tree::{
-    Layout, LayoutInput, LayoutOutput, LayoutPartialTree, LayoutPartialTreeExt, NodeId, RequestedAxis, RunMode,
-    SizingMode, TraversePartialTree,
+    Layout, LayoutInput, LayoutOutput, LayoutPartialTree, LayoutPartialTreeExt, NodeId, RequestedAxis,
+    RequestedBaselines, RunMode, SizingMode, TraversePartialTree,
 };
 use crate::util::sys::f32_max;
 use crate::util::{MaybeMath, ResolveOrZero};
@@ -1021,6 +1021,7 @@ const UNSIZED: LayoutInput = LayoutInput {
     parent_size: Size::NONE,
     available_space: Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent },
     vertical_margins_are_collapsible: Line::FALSE,
+    requested_baselines: RequestedBaselines::NONE,
 };
 
 /// Resolve the `gap` of a grid in a nest

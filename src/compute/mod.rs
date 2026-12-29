@@ -62,7 +62,8 @@ use crate::geometry::{Line, Point, Size};
 use crate::style::{AvailableSpace, ContainingBlockClaims, CoreStyle, Overflow, Position};
 use crate::tree::{
     AxisStaticAlign, AxisStaticEdge, AxisStaticPosition, Layout, LayoutInput, LayoutOutput, LayoutPartialTree,
-    LayoutPartialTreeExt, NodeId, OofCandidate, OofCandidates, RequestedAxis, RoundTree, RunMode, SizingMode,
+    LayoutPartialTreeExt, NodeId, OofCandidate, OofCandidates, RequestedAxis, RequestedBaselines, RoundTree, RunMode,
+    SizingMode,
 };
 use crate::util::ResolveOrZero;
 use crate::util::debug::{debug_log, debug_log_node, debug_pop_node, debug_push_node};
@@ -273,6 +274,7 @@ fn compute_in_flow_root_layout(
         axis: RequestedAxis::Both,
         run_mode: RunMode::PerformLayout,
         vertical_margins_are_collapsible: Line::FALSE,
+        requested_baselines: RequestedBaselines::NONE,
     };
     let limits = KeywordLimits::new(&tree.get_core_container_style(root), inputs.parent_size, |val, basis| {
         tree.calc(val, basis)
@@ -382,10 +384,27 @@ where
 
     debug_log_node!(inputs);
 
-    let computed_size_and_baselines = compute_uncached(tree, node, inputs);
+    // A request for a single baseline that missed may have done so only because the entry for these
+    // inputs holds the other baseline. Compute both in that case, so that the entry which replaces it
+    // satisfies either request and alternating requests don't evict each other.
+    let requested_baselines = inputs.requested_baselines;
+    let other_baselines = requested_baselines.complement();
+    let mut inputs = inputs;
+    if !requested_baselines.is_empty()
+        && !other_baselines.is_empty()
+        && tree.cache_get(node, &LayoutInput { requested_baselines: other_baselines, ..inputs }).is_some()
+    {
+        inputs.requested_baselines = RequestedBaselines::BOTH;
+    }
+
+    let mut computed_size_and_baselines = compute_uncached(tree, node, inputs);
+    // Algorithms may compute more baselines than were requested; drop them so that a cache
+    // hit (which only holds the requested baselines) and a cache miss return the same output
+    computed_size_and_baselines.baselines = computed_size_and_baselines.baselines.retain(inputs.requested_baselines);
 
     // Cache result
     tree.cache_store(node, &inputs, computed_size_and_baselines.clone());
+    computed_size_and_baselines.baselines = computed_size_and_baselines.baselines.retain(requested_baselines);
 
     debug_log!("RESULT", dbg:computed_size_and_baselines.size);
     debug_pop_node!();

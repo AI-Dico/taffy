@@ -2,7 +2,8 @@
 use super::subgrid::SubgridContext;
 use super::types::GridTrack;
 use crate::compute::common::alignment::{
-    apply_alignment_fallback, child_first_baseline, compute_alignment_offset, resolve_self_alignment_safety,
+    apply_alignment_fallback, child_first_baseline, child_last_baseline, compute_alignment_offset,
+    resolve_self_alignment_safety,
 };
 use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
 use crate::style::{
@@ -10,7 +11,8 @@ use crate::style::{
     Position,
 };
 use crate::tree::{
-    Layout, LayoutInput, LayoutPartialTreeExt, NodeId, OofCandidates, RequestedAxis, RunMode, SizingMode,
+    Baselines, Layout, LayoutInput, LayoutPartialTreeExt, NodeId, OofCandidates, RequestedAxis, RequestedBaselines,
+    RunMode, SizingMode,
 };
 use crate::util::sys::f32_max;
 use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
@@ -109,7 +111,9 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
     #[cfg(feature = "content_size")] padding_box_inset: Rect<f32>,
     #[cfg(feature = "content_size")] overflow_container: &ScrollableOverflowContainer,
     bubbled_candidates: &mut OofCandidates,
-) -> (Rect<f32>, f32, f32, Option<f32>) {
+    run_mode: RunMode,
+    requested_baselines: RequestedBaselines,
+) -> (Rect<f32>, f32, f32, Baselines) {
     let grid_area_size = Size { width: grid_area.right - grid_area.left, height: grid_area.bottom - grid_area.top }
         .map(|size| f32_max(size, 0.0));
 
@@ -386,7 +390,7 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
     };
 
     let inputs = LayoutInput {
-        run_mode: RunMode::PerformLayout,
+        run_mode,
         sizing_mode: SizingMode::InherentSize,
         axis: RequestedAxis::Both,
         known_dimensions: size,
@@ -394,6 +398,7 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
         parent_size: containing_block_size,
         available_space: grid_area_minus_item_margins_size.map(AvailableSpace::Definite),
         vertical_margins_are_collapsible: Line::FALSE,
+        requested_baselines,
     };
     let mut layout_output = match subgrid {
         Some(subgrid) => tree.compute_subgrid_layout(node, inputs, subgrid),
@@ -435,28 +440,30 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
 
     let resolved_margin = Rect { left: x_margin.start, right: x_margin.end, top: y_margin.start, bottom: y_margin.end };
 
-    // Bubble out-of-flow candidates from the item's subtree, translating anchors from
-    // item-relative to container-relative coordinates
-    let mut item_candidates = layout_output.oof_candidates.take();
-    if !item_candidates.is_empty() {
-        item_candidates.translate(Point { x, y });
-        bubbled_candidates.append(&mut item_candidates);
-    }
+    if run_mode == RunMode::PerformLayout {
+        // Bubble out-of-flow candidates from the item's subtree, translating anchors from
+        // item-relative to container-relative coordinates
+        let mut item_candidates = layout_output.oof_candidates.take();
+        if !item_candidates.is_empty() {
+            item_candidates.translate(Point { x, y });
+            bubbled_candidates.append(&mut item_candidates);
+        }
 
-    tree.set_unrounded_layout(
-        node,
-        &Layout {
-            order,
-            location: Point { x, y },
-            size: Size { width, height },
-            #[cfg(feature = "content_size")]
-            scrollable_overflow_rect: layout_output.scrollable_overflow_rect,
-            scrollbar_size,
-            padding,
-            border,
-            margin: resolved_margin,
-        },
-    );
+        tree.set_unrounded_layout(
+            node,
+            &Layout {
+                order,
+                location: Point { x, y },
+                size: Size { width, height },
+                #[cfg(feature = "content_size")]
+                scrollable_overflow_rect: layout_output.scrollable_overflow_rect,
+                scrollbar_size,
+                padding,
+                border,
+                margin: resolved_margin,
+            },
+        );
+    }
 
     #[cfg(feature = "content_size")]
     let contribution = {
@@ -475,8 +482,16 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
     #[cfg(not(feature = "content_size"))]
     let contribution = Rect::ZERO;
 
-    let baseline = child_first_baseline(layout_output.baselines.first, height, overflow.y);
-    (contribution, y_without_relative_offset, height, baseline)
+    // Only items asked for baselines can provide the container's, so the others' are not derived
+    let baselines = if requested_baselines.is_empty() {
+        Baselines::NONE
+    } else {
+        Baselines::new(
+            child_first_baseline(layout_output.baselines.first(), height, overflow.y),
+            child_last_baseline(layout_output.baselines.last(), height, overflow.y),
+        )
+    };
+    (contribution, y_without_relative_offset, height, baselines)
 }
 
 /// Align and size a grid item along a single axis
