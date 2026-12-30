@@ -37,7 +37,7 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
     resolve_calc_value: impl Fn(CalcHandle, f32) -> f32,
     axis: AbsoluteAxis,
     intrinsic_auto_repeat_track_sizes: Option<&[f32]>,
-) -> (u16, u16) {
+) -> (u16, u32) {
     let template = match axis {
         AbsoluteAxis::Horizontal => style.grid_template_columns(),
         AbsoluteAxis::Vertical => style.grid_template_rows(),
@@ -51,6 +51,13 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
     if track_count == 0 {
         return (0, 0);
     }
+
+    // Each row of a table is there, and has a track of its own in the template. So a table can have more of them than
+    // a grid, whose tracks take no more than a number in its styles or in those of an item.
+    let max_tracks = match axis {
+        AbsoluteAxis::Vertical if style.is_table() => track_count.max(MAX_GRID_TRACKS as usize) as u32,
+        _ => MAX_GRID_TRACKS as u32,
+    };
 
     // If there are any repetitions that contains no tracks, then the whole definition should be considered invalid
     // and we default to no explicit tracks
@@ -76,7 +83,7 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
             };
             track_count.saturating_add(additional_tracks)
         })
-        .min(MAX_GRID_TRACKS as u32) as u16;
+        .min(max_tracks);
 
     let auto_repetition_count: u16 = template.clone().filter(|track_def| track_def.is_auto_repetition()).count() as u16;
     let all_track_defs_have_fixed_component = template.clone().all(|track_def| match track_def {
@@ -180,7 +187,7 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
             // depends on the number of non-repeating tracks in the template
             let first_repetition_and_non_repeating_tracks_used_space = non_repeating_track_used_space
                 + per_repetition_track_used_space
-                + ((non_auto_repeating_track_count as u32 + repetition_track_count as u32).saturating_sub(1) as f32
+                + ((non_auto_repeating_track_count + repetition_track_count as u32).saturating_sub(1) as f32
                     * gap_size);
 
             // If a single repetition already overflows the container then we return 1 as the repetition count
@@ -226,9 +233,9 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
     };
 
     let grid_template_track_count = min(
-        non_auto_repeating_track_count as u32 + (repetition_track_count as u32 * num_repetitions as u32),
+        non_auto_repeating_track_count + (repetition_track_count as u32 * num_repetitions as u32),
         MAX_GRID_TRACKS as u32,
-    ) as u16;
+    );
     (num_repetitions, grid_template_track_count)
 }
 
@@ -282,7 +289,7 @@ pub(super) fn initialize_grid_tracks(
     let mut current_track_index = (counts.negative_implicit) as usize;
 
     // The maximum index up to which explicit tracks may be created. The explicit track count is clamped
-    // to MAX_GRID_TRACKS, so track creation from the template must be truncated to match.
+    // to MAX_GRID_TRACKS in a grid, so track creation from the template must be truncated to match.
     let explicit_track_limit = (counts.negative_implicit + counts.explicit) as usize;
 
     // Create explicit tracks
@@ -367,7 +374,7 @@ pub(super) fn initialize_grid_tracks(
         }
     }
 
-    let grid_area_tracks = (counts.negative_implicit + counts.explicit) - current_track_index as u16;
+    let grid_area_tracks = (counts.negative_implicit + counts.explicit) - current_track_index as u32;
 
     // Create positive implicit tracks
     if auto_track_count == 0 {
@@ -386,7 +393,7 @@ pub(super) fn initialize_grid_tracks(
 /// Utility function for repeating logic of creating implicit tracks
 fn create_implicit_tracks(
     tracks: &mut Vec<GridTrack>,
-    count: u16,
+    count: u32,
     mut auto_tracks_iter: impl Iterator<Item = TrackSizingFunction>,
     gap: LengthPercentage,
 ) {
@@ -440,7 +447,7 @@ mod test {
     fn intrinsic_auto_repeat_col_counts(
         grid_template_columns: Vec<GridTemplateComponent<DefaultCheapStr>>,
         intrinsic_auto_repeat_track_sizes: Option<&[f32]>,
-    ) -> (u16, u16) {
+    ) -> (u16, u32) {
         let grid_style: Style<DefaultCheapStr> = Style {
             display: Display::Grid,
             size: Size { width: length(300.0), height: auto() },
@@ -963,7 +970,7 @@ mod test {
         };
         let track_counts = TrackCounts {
             negative_implicit: 3,
-            explicit: grid_style.grid_template_columns.as_track_list().unwrap().len() as u16,
+            explicit: grid_style.grid_template_columns.as_track_list().unwrap().len() as u32,
             positive_implicit: 3,
         };
 

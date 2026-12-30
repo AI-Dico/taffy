@@ -46,7 +46,7 @@ pub(super) struct SubgridAttachment<'a, S: CheapCloneStr> {
 
 impl<S: CheapCloneStr> SubgridAttachment<'_, S> {
     /// The number of tracks that the subgrid adopts from its parent in each subgridded axis
-    pub(super) fn adopted_track_counts(&self) -> InBothAbsAxis<Option<u16>> {
+    pub(super) fn adopted_track_counts(&self) -> InBothAbsAxis<Option<u32>> {
         InBothAbsAxis {
             horizontal: self.lines.horizontal.map(|lines| lines.track_count()),
             vertical: self.lines.vertical.map(|lines| lines.track_count()),
@@ -636,7 +636,7 @@ impl<S: CheapCloneStr> Nest<S> {
         // A subgrid might not have any items at its edges, but its margin, border and padding still apply there
         for index in 0..self.subgrids.len() {
             let Some(subgrid_lines) = self.subgrids[index].lines(axis) else { continue };
-            let last_track = subgrid_lines.track_count() as i16 - 1;
+            let last_track = subgrid_lines.track_count() as i32 - 1;
             for (track, is_start) in [(0, true), (last_track, false)] {
                 let lines = Line { start: OriginZeroLine(track), end: OriginZeroLine(track + 1) };
                 let edges = if last_track == 0 { Line::TRUE } else { Line { start: is_start, end: !is_start } };
@@ -669,7 +669,7 @@ impl<S: CheapCloneStr> Nest<S> {
                 margin += if lines.start.0 == 0 { subgrid_edges.start } else { gutter_margin };
             }
             if edges.end {
-                let is_at_end = lines.end.0 as u16 == subgrid_lines.track_count();
+                let is_at_end = lines.end.0 as u32 == subgrid_lines.track_count();
                 margin += if is_at_end { subgrid_edges.end } else { gutter_margin };
             }
             lines = subgrid_lines.to_parent_lines(lines);
@@ -1205,7 +1205,7 @@ mod tests {
         Nest::new(&tree, root, &mut grid, &constants).subgrids
     }
 
-    fn lines(start: i16, end: i16) -> Line<OriginZeroLine> {
+    fn lines(start: i32, end: i32) -> Line<OriginZeroLine> {
         Line { start: OriginZeroLine(start), end: OriginZeroLine(end) }
     }
 

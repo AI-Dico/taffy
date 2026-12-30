@@ -104,6 +104,11 @@ pub use crate::compute::compute_flexbox_layout;
 #[doc(inline)]
 pub use crate::compute::compute_grid_lanes_layout;
 pub use crate::compute::detailed_info::*;
+#[cfg(feature = "block_layout")]
+#[doc(inline)]
+pub use crate::compute::{
+    BlockChildLayout, compute_block_align_content_offset, compute_block_layout, compute_block_layout_with_children,
+};
 #[doc(inline)]
 pub use crate::compute::{
     OofLayoutResult, compute_cached_layout, compute_hidden_layout, compute_leaf_layout, compute_oof_layout,
@@ -112,9 +117,6 @@ pub use crate::compute::{
 #[cfg(feature = "grid")]
 #[doc(inline)]
 pub use crate::compute::{SubgridContext, compute_grid_layout, compute_subgrid_layout};
-#[cfg(feature = "block_layout")]
-#[doc(inline)]
-pub use crate::compute::{compute_block_align_content_offset, compute_block_layout, measure_block_children};
 #[doc(inline)]
 pub use crate::style::Style;
 #[cfg(feature = "taffy_tree")]

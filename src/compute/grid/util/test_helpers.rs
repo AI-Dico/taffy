@@ -27,8 +27,8 @@ pub(crate) fn grid_items<'a>(children: impl Iterator<Item = (usize, &'a Style)>)
 pub(crate) fn resolve_named_lines<'a>(
     child_styles: impl Iterator<Item = &'a Style>,
     name_resolver: &NamedLineResolver<String>,
-    explicit_col_count: u16,
-    explicit_row_count: u16,
+    explicit_col_count: u32,
+    explicit_row_count: u32,
 ) -> Vec<ItemPlacement> {
     child_styles
         .map(|style| InBothAbsAxis {
@@ -71,7 +71,7 @@ impl CreateChildTestNode
 pub(crate) trait CreateExpectedPlacement {
     fn into_oz(self) -> (OriginZeroLine, OriginZeroLine, OriginZeroLine, OriginZeroLine);
 }
-impl CreateExpectedPlacement for (i16, i16, i16, i16) {
+impl CreateExpectedPlacement for (i32, i32, i32, i32) {
     fn into_oz(self) -> (OriginZeroLine, OriginZeroLine, OriginZeroLine, OriginZeroLine) {
         (OriginZeroLine(self.0), OriginZeroLine(self.1), OriginZeroLine(self.2), OriginZeroLine(self.3))
     }

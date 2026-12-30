@@ -57,9 +57,9 @@ pub struct DetailedGridLanesInfo<S: CheapCloneStr = DefaultCheapStr> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetailedGridLanesItemInfo {
     /// Start line in the grid axis (1-indexed)
-    pub start: u16,
+    pub start: u32,
     /// End line in the grid axis (1-indexed)
-    pub end: u16,
+    pub end: u32,
 }
 
 impl DetailedGridLanesItemInfo {
@@ -258,10 +258,10 @@ fn set_item_grid_axis_lines(
     span: usize,
 ) {
     let lines = Line {
-        start: grid_axis_counts.track_to_prev_oz_line(start as u16),
-        end: grid_axis_counts.track_to_prev_oz_line((start + span) as u16),
+        start: grid_axis_counts.track_to_prev_oz_line(start as u32),
+        end: grid_axis_counts.track_to_prev_oz_line((start + span) as u32),
     };
-    let indexes = Line { start: (2 * start) as u16, end: (2 * (start + span)) as u16 };
+    let indexes = Line { start: (2 * start) as u32, end: (2 * (start + span)) as u32 };
     match grid_axis {
         AbstractAxis::Inline => {
             item.column = lines;
@@ -612,7 +612,7 @@ struct ItemGroup {
     /// Node of one of the group's items. Never laid out: the virtual items' contribution caches are pre-filled.
     node: NodeId,
     /// Grid-axis span shared by the items
-    span: u16,
+    span: u32,
     /// Largest min-content contribution
     min_content: f32,
     /// Largest max-content contribution. Zero if track sizing does not use it.
@@ -670,7 +670,7 @@ impl ItemGroup {
         grid_axis: AbstractAxis,
         grid_axis_tracks: &[GridTrack],
         grid_axis_lines: Line<OriginZeroLine>,
-        grid_axis_indexes: Line<u16>,
+        grid_axis_indexes: Line<u32>,
         stacking_axis_lines: Line<OriginZeroLine>,
         inner_node_size: Size<Option<f32>>,
     ) -> GridItem {
@@ -835,18 +835,18 @@ fn grid_axis_line_resolver<Style: GridContainerStyle>(
     style: &Style,
     grid_axis: AbstractAxis,
     auto_repetition_count: u16,
-    template_track_count: u16,
-) -> (NamedLineResolver<Style::CustomIdent>, u16) {
+    template_track_count: u32,
+) -> (NamedLineResolver<Style::CustomIdent>, u32) {
     let (col_auto_repetition_count, row_auto_repetition_count) = match grid_axis {
         AbstractAxis::Inline => (auto_repetition_count, 0),
         AbstractAxis::Block => (0, auto_repetition_count),
     };
     let mut name_resolver = NamedLineResolver::new(style, col_auto_repetition_count, row_auto_repetition_count);
     let explicit_track_count = match grid_axis {
-        AbstractAxis::Inline => template_track_count.max(name_resolver.area_column_count()),
-        AbstractAxis::Block => template_track_count.max(name_resolver.area_row_count()),
+        AbstractAxis::Inline => template_track_count.max(name_resolver.area_column_count() as u32),
+        AbstractAxis::Block => template_track_count.max(name_resolver.area_row_count() as u32),
     }
-    .min(MAX_GRID_TRACKS);
+    .min(MAX_GRID_TRACKS as u32);
     match grid_axis {
         AbstractAxis::Inline => name_resolver.set_explicit_column_count(explicit_track_count),
         AbstractAxis::Block => name_resolver.set_explicit_row_count(explicit_track_count),
@@ -865,7 +865,7 @@ fn intrinsic_auto_repeat_track_sizes<Tree: LayoutGridContainer>(
     node: NodeId,
     constants: &GridContainerConstants,
     grid_axis: AbstractAxis,
-    single_repetition_track_count: u16,
+    single_repetition_track_count: u32,
 ) -> Vec<f32> {
     let style = tree.get_grid_container_style(node);
     let inner_node_size = constants.inner_node_size;
@@ -897,7 +897,7 @@ fn intrinsic_auto_repeat_track_sizes<Tree: LayoutGridContainer>(
     };
     let span_of = |placement: Line<OriginZeroGridPlacement>| match placement.is_definite() {
         true => placement.resolve_definite_grid_lines().span(),
-        false => placement.indefinite_span(),
+        false => placement.indefinite_span() as u32,
     };
     let is_in_flow = |child_style: &Tree::GridItemStyle<'_>| {
         child_style.box_generation_mode() != BoxGenerationMode::None && !child_style.position().is_out_of_flow()
@@ -915,8 +915,8 @@ fn intrinsic_auto_repeat_track_sizes<Tree: LayoutGridContainer>(
     let track_count = (single_repetition_track_count as usize + (repetition_count - 1) * repeat_track_count)
         .min(MAX_GRID_TRACKS as usize);
 
-    let (name_resolver, _) = grid_axis_line_resolver(&style, grid_axis, repetition_count as u16, track_count as u16);
-    let grid_axis_counts = TrackCounts::from_raw(0, track_count as u16, 0);
+    let (name_resolver, _) = grid_axis_line_resolver(&style, grid_axis, repetition_count as u16, track_count as u32);
+    let grid_axis_counts = TrackCounts::from_raw(0, track_count as u32, 0);
     let stacking_axis_lines = Line { start: OriginZeroLine(0), end: OriginZeroLine(1) };
     let mut items: Vec<GridItem> = Vec::new();
     for (index, child_node) in tree.child_ids(node).enumerate() {
@@ -928,8 +928,8 @@ fn intrinsic_auto_repeat_track_sizes<Tree: LayoutGridContainer>(
             AbstractAxis::Inline => name_resolver.resolve_column_names(&grid_placement(&child_style)),
             AbstractAxis::Block => name_resolver.resolve_row_names(&grid_placement(&child_style)),
         }
-        .into_origin_zero(track_count as u16);
-        let span = span_of(placement).min(track_count as u16);
+        .into_origin_zero(track_count as u32);
+        let span = span_of(placement).min(track_count as u32);
         let mut item = GridItem::new_with_style_and_order(
             child_node,
             child_style,
@@ -937,7 +937,7 @@ fn intrinsic_auto_repeat_track_sizes<Tree: LayoutGridContainer>(
             constants.justify_items,
             index as u32,
         );
-        let grid_axis_lines = Line { start: OriginZeroLine(0), end: OriginZeroLine(span as i16) };
+        let grid_axis_lines = Line { start: OriginZeroLine(0), end: OriginZeroLine(span as i32) };
         let stacking_self_alignment = match grid_axis {
             AbstractAxis::Inline => {
                 item.column = grid_axis_lines;
@@ -979,10 +979,10 @@ fn intrinsic_auto_repeat_track_sizes<Tree: LayoutGridContainer>(
         let span = group.span as usize;
         for start in 0..=track_count - span {
             let grid_axis_lines = Line {
-                start: grid_axis_counts.track_to_prev_oz_line(start as u16),
-                end: grid_axis_counts.track_to_prev_oz_line((start + span) as u16),
+                start: grid_axis_counts.track_to_prev_oz_line(start as u32),
+                end: grid_axis_counts.track_to_prev_oz_line((start + span) as u32),
             };
-            let grid_axis_indexes = Line { start: (2 * start) as u16, end: (2 * (start + span)) as u16 };
+            let grid_axis_indexes = Line { start: (2 * start) as u32, end: (2 * (start + span)) as u32 };
             items.push(group.virtual_item(
                 tree,
                 grid_axis,
@@ -1236,8 +1236,8 @@ pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
     // 3. Estimate grid-axis track counts
     // Definitely placed items and auto-placed items whose span exceeds the current grid size may create implicit
     // tracks.
-    let mut min_line: i16 = 0;
-    let mut max_line: i16 = explicit_track_count as i16;
+    let mut min_line: i32 = 0;
+    let mut max_line: i32 = explicit_track_count as i32;
     for placement in placements[..definite_count].iter() {
         let lines = placement.get(grid_axis.as_abs_naive()).resolve_definite_grid_lines();
         min_line = min_line.min(lines.start.0);
@@ -1252,13 +1252,13 @@ pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
         auto_span_sum = auto_span_sum.saturating_add(span);
     }
     if max_auto_span > 0 {
-        let required_end = min_line.saturating_add(max_auto_span as i16);
+        let required_end = min_line.saturating_add(max_auto_span as i32);
         max_line = max_line.max(required_end);
     }
     let grid_axis_counts = TrackCounts::from_raw(
-        (-min_line) as u16,
+        (-min_line) as u32,
         explicit_track_count,
-        (max_line - explicit_track_count as i16) as u16,
+        (max_line - explicit_track_count as i32) as u32,
     );
     let stacking_axis_counts = TrackCounts::from_raw(0, 1, 0);
     let track_count =
@@ -1311,7 +1311,7 @@ pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
         let grid_axis_lines = if grid_axis_placement.is_definite() {
             grid_axis_placement.resolve_definite_grid_lines()
         } else {
-            let span = (grid_axis_placement.indefinite_span() as usize).clamp(1, track_count.max(1)) as u16;
+            let span = (grid_axis_placement.indefinite_span() as usize).clamp(1, track_count.max(1)) as u32;
             Line { start: grid_axis_counts.track_to_prev_oz_line(0), end: grid_axis_counts.track_to_prev_oz_line(span) }
         };
         let stacking_axis_lines = Line {
@@ -1382,10 +1382,10 @@ pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
                     continue;
                 }
                 let grid_axis_lines = Line {
-                    start: grid_axis_counts.track_to_prev_oz_line(start as u16),
-                    end: grid_axis_counts.track_to_prev_oz_line((start + span) as u16),
+                    start: grid_axis_counts.track_to_prev_oz_line(start as u32),
+                    end: grid_axis_counts.track_to_prev_oz_line((start + span) as u32),
                 };
-                let grid_axis_indexes = Line { start: (2 * start) as u16, end: (2 * (start + span)) as u16 };
+                let grid_axis_indexes = Line { start: (2 * start) as u32, end: (2 * (start + span)) as u32 };
                 virtual_items.push(group.virtual_item(
                     tree,
                     grid_axis,

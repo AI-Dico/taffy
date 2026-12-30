@@ -26,14 +26,14 @@ pub(crate) enum CellOccupancyState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OccupiedInterval {
     /// The range of cells covered by this interval (start line..end line in OriginZero coordinates)
-    range: Range<i16>,
+    range: Range<i32>,
     /// The occupancy state of every cell within this interval
     state: CellOccupancyState,
 }
 
 impl OccupiedInterval {
     /// Whether this interval overlaps the given range
-    fn overlaps(&self, range: &Range<i16>) -> bool {
+    fn overlaps(&self, range: &Range<i32>) -> bool {
         self.range.start < range.end && self.range.end > range.start
     }
 }
@@ -56,7 +56,7 @@ impl TrackIntervals {
     }
 
     /// The occupancy state of the cell whose start line is at `coordinate`
-    fn state_at(&self, coordinate: i16) -> CellOccupancyState {
+    fn state_at(&self, coordinate: i32) -> CellOccupancyState {
         self.intervals
             .iter()
             .find(|interval| interval.range.start <= coordinate && coordinate < interval.range.end)
@@ -66,7 +66,7 @@ impl TrackIntervals {
 
     /// Set the cells covered by `range` to `state`, overwriting the state of any already-occupied
     /// cells within the range (matching the overwrite semantics of a dense matrix of cells)
-    fn paint(&mut self, range: Range<i16>, state: CellOccupancyState) {
+    fn paint(&mut self, range: Range<i32>, state: CellOccupancyState) {
         if range.start >= range.end {
             return;
         }
@@ -131,7 +131,7 @@ impl TrackIntervals {
     /// occupied cell of that interval (which may lie outside `range`: every search position
     /// before the returned extent also collides with the interval), or `None` if the range is
     /// entirely unoccupied.
-    fn collision_extent(&self, range: &Range<i16>) -> Option<i16> {
+    fn collision_extent(&self, range: &Range<i32>) -> Option<i32> {
         let interval = self
             .intervals
             .iter()
@@ -179,7 +179,7 @@ impl Debug for CellOccupancyMatrix {
 
         for row in &self.row_intervals {
             for column_index in 0..self.columns.len() {
-                let coordinate = self.columns.track_to_prev_oz_line(column_index as u16);
+                let coordinate = self.columns.track_to_prev_oz_line(column_index as u32);
                 let letter = match row.state_at(coordinate.0) {
                     CellOccupancyState::Unoccupied => '_',
                     CellOccupancyState::DefinitelyPlaced => 'D',
@@ -218,9 +218,9 @@ impl CellOccupancyMatrix {
     /// spans (in OriginZero coordinates) fit within the tracked tracks
     fn expand_to_fit_range(&mut self, row_span: Line<OriginZeroLine>, col_span: Line<OriginZeroLine>) {
         // Calculate number of rows and columns missing to accommodate ranges (if any)
-        let req_negative_rows = max(-(self.rows.negative_implicit as i16) - row_span.start.0, 0);
+        let req_negative_rows = max(-(self.rows.negative_implicit as i32) - row_span.start.0, 0);
         let req_positive_rows = max(row_span.end.0 - self.rows.implicit_end_line().0, 0);
-        let req_negative_cols = max(-(self.columns.negative_implicit as i16) - col_span.start.0, 0);
+        let req_negative_cols = max(-(self.columns.negative_implicit as i32) - col_span.start.0, 0);
         let req_positive_cols = max(col_span.end.0 - self.columns.implicit_end_line().0, 0);
 
         // Add empty tracks to the front and/or back of the per-track interval lists.
@@ -242,10 +242,10 @@ impl CellOccupancyMatrix {
             self.column_intervals.resize(new_len, TrackIntervals::default());
         }
 
-        self.rows.negative_implicit += req_negative_rows as u16;
-        self.rows.positive_implicit += req_positive_rows as u16;
-        self.columns.negative_implicit += req_negative_cols as u16;
-        self.columns.positive_implicit += req_positive_cols as u16;
+        self.rows.negative_implicit += req_negative_rows as u32;
+        self.rows.positive_implicit += req_positive_rows as u32;
+        self.columns.negative_implicit += req_negative_cols as u32;
+        self.columns.positive_implicit += req_positive_cols as u32;
     }
 
     /// Mark an area of the matrix as occupied, expanding the allocated space as necessary to accommodate the passed area.
@@ -311,11 +311,11 @@ impl CellOccupancyMatrix {
         // Out of bounds cells are considered unoccupied, so clamp the secondary range to the
         // tracks which actually exist
         let secondary_start = max(secondary_range.start, 0);
-        let secondary_end = min(secondary_range.end, track_lists.len() as i16);
+        let secondary_end = min(secondary_range.end, track_lists.len() as i32);
 
         let primary_range = primary_span.start.0..primary_span.end.0;
 
-        let mut extent: Option<i16> = None;
+        let mut extent: Option<i32> = None;
         for secondary_index in secondary_start..secondary_end {
             let Some(cell) = track_lists[secondary_index as usize].collision_extent(&primary_range) else {
                 continue;
@@ -338,10 +338,10 @@ impl CellOccupancyMatrix {
         let track_lists = self.track_lists(axis);
         let range = counts.oz_line_range_to_track_range(span);
         let start = max(range.start, 0);
-        let end = min(range.end, track_lists.len() as i16);
+        let end = min(range.end, track_lists.len() as i32);
         let found = (start..end).rev().find(|&index| !track_lists[index as usize].is_empty());
         found.map(|track_index| {
-            let line = counts.track_to_prev_oz_line(track_index as u16);
+            let line = counts.track_to_prev_oz_line(track_index as u32);
             line + 1
         })
     }
@@ -369,7 +369,7 @@ impl CellOccupancyMatrix {
         let track_counts = self.track_counts(track_type.other_axis());
         let track_computed_index = track_counts.oz_line_to_next_track(start_at);
         let track_lists = self.track_lists(track_type.other_axis());
-        if track_computed_index < 0 || track_computed_index >= track_lists.len() as i16 {
+        if track_computed_index < 0 || track_computed_index >= track_lists.len() as i32 {
             // Index out of bounds: no tracks to search
             return None;
         }
@@ -398,7 +398,7 @@ impl CellOccupancyMatrix {
 mod tests {
     use super::*;
 
-    fn interval(range: Range<i16>, state: CellOccupancyState) -> OccupiedInterval {
+    fn interval(range: Range<i32>, state: CellOccupancyState) -> OccupiedInterval {
         OccupiedInterval { range, state }
     }
 
@@ -493,7 +493,7 @@ mod tests {
         use crate::geometry::AbsoluteAxis::{Horizontal, Vertical};
         use CellOccupancyState::AutoPlaced;
 
-        fn line(start: i16, end: i16) -> Line<OriginZeroLine> {
+        fn line(start: i32, end: i32) -> Line<OriginZeroLine> {
             Line { start: OriginZeroLine(start), end: OriginZeroLine(end) }
         }
 

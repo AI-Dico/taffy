@@ -146,7 +146,7 @@ fn component(value: &t::GridTemplateComponent<String>) -> c::GridTemplateCompone
 fn placement(value: &t::GridPlacement) -> c::GridPlacement {
     match value {
         t::GridPlacement::Auto => c::GridPlacement::Auto,
-        t::GridPlacement::Line(value) => c::GridPlacement::Line(value.as_i16()),
+        t::GridPlacement::Line(value) => c::GridPlacement::Line(value.as_i32() as i16),
         t::GridPlacement::Span(value) => c::GridPlacement::Span(*value),
         _ => panic!("named grid lines are not used by the comparison benchmarks"),
     }

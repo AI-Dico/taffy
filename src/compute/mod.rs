@@ -43,8 +43,8 @@ pub use oof::{OofLayoutResult, compute_oof_layout, compute_oof_layout_for_area, 
 
 #[cfg(feature = "block_layout")]
 pub use self::block::{
-    BlockContext, BlockFormattingContext, compute_block_align_content_offset, compute_block_layout,
-    measure_block_children,
+    BlockChildLayout, BlockContext, BlockFormattingContext, compute_block_align_content_offset, compute_block_layout,
+    compute_block_layout_with_children,
 };
 
 #[cfg(feature = "flexbox")]

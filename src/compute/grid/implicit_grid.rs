@@ -16,8 +16,8 @@ use super::{ItemPlacement, MAX_OZ_LINE, MIN_OZ_LINE, OriginZeroLine};
 ///
 /// Note that this function internally mixes use of grid track numbers and grid line numbers
 pub(crate) fn compute_grid_size_estimate(
-    explicit_col_count: u16,
-    explicit_row_count: u16,
+    explicit_col_count: u32,
+    explicit_row_count: u32,
     placements: &[ItemPlacement],
 ) -> (TrackCounts, TrackCounts) {
     // Iterate over children, producing an estimate of the min and max grid lines (in origin-zero coordinates where)
@@ -62,7 +62,7 @@ pub(crate) fn compute_grid_size_estimate(
 /// The span is measured in tracks spanned
 fn get_known_child_positions(
     placements: &[ItemPlacement],
-) -> (OriginZeroLine, OriginZeroLine, u16, OriginZeroLine, OriginZeroLine, u16) {
+) -> (OriginZeroLine, OriginZeroLine, u32, OriginZeroLine, OriginZeroLine, u32) {
     let (mut col_min, mut col_max, mut col_max_span) = (OriginZeroLine(0), OriginZeroLine(0), 0);
     let (mut row_min, mut row_max, mut row_max_span) = (OriginZeroLine(0), OriginZeroLine(0), 0);
     placements.iter().for_each(|placement| {
@@ -87,7 +87,7 @@ fn get_known_child_positions(
 ///
 /// Values are returned in origin-zero coordinates
 #[inline]
-fn child_min_line_max_line_span(oz_line: Line<OriginZeroGridPlacement>) -> (OriginZeroLine, OriginZeroLine, u16) {
+fn child_min_line_max_line_span(oz_line: Line<OriginZeroGridPlacement>) -> (OriginZeroLine, OriginZeroLine, u32) {
     use GenericGridPlacement::*;
 
     // 8.3.1. Grid Placement Conflict Handling
@@ -140,7 +140,7 @@ fn child_min_line_max_line_span(oz_line: Line<OriginZeroGridPlacement>) -> (Orig
     // Calculate span only for indefinitely placed items as we don't need for other items (whose required space will
     // be taken into account by min and max)
     let span = match (oz_line.start, oz_line.end) {
-        (Auto | Span(_), Auto | Span(_)) => oz_line.indefinite_span(),
+        (Auto | Span(_), Auto | Span(_)) => oz_line.indefinite_span() as u32,
         _ => 1,
     };
 
@@ -192,8 +192,8 @@ mod tests {
         use crate::style_helpers::*;
 
         fn estimate(
-            explicit_col_count: u16,
-            explicit_row_count: u16,
+            explicit_col_count: u32,
+            explicit_row_count: u32,
             child_styles: &[Style],
         ) -> (TrackCounts, TrackCounts) {
             let mut name_resolver = NamedLineResolver::new(&Style::DEFAULT, 0, 0);

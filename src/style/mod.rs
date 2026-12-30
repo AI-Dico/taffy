@@ -1463,6 +1463,10 @@ impl<S: CheapCloneStr> GridContainerStyle for Style<S> {
         Self: 'a;
 
     #[inline(always)]
+    fn is_table(&self) -> bool {
+        self.item_is_table
+    }
+    #[inline(always)]
     fn grid_template_rows(&self) -> GenericGridTemplate<Self::TemplateTrackList<'_>, Self::SubgridLineNames<'_>> {
         match &self.grid_template_rows {
             GridTemplate::Tracks(tracks) => GenericGridTemplate::Tracks(tracks.iter().map(|c| c.as_component_ref())),
@@ -1582,6 +1586,10 @@ impl<T: GridContainerStyle> GridContainerStyle for &'_ T {
     where
         Self: 'a;
 
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        (*self).is_table()
+    }
     #[inline(always)]
     fn grid_template_rows(&self) -> GenericGridTemplate<Self::TemplateTrackList<'_>, Self::SubgridLineNames<'_>> {
         (*self).grid_template_rows()

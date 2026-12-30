@@ -437,6 +437,10 @@ struct BlockItem {
     /// post-loop `align-content` pass in `compute_inner` can shift `location.y` before commit.
     final_layout: Option<Layout>,
 
+    /// The requested baselines of this (in-flow) item, relative to the container
+    baselines: Baselines,
+    /// How far its relative offset moves this item down
+    relative_offset_y: f32,
     /// Out-of-flow candidates bubbled out of this (in-flow) item's subtree. Anchors are relative
     /// to the item's border box until they are translated at merge time.
     oof_candidates: OofCandidates,
@@ -452,27 +456,39 @@ pub fn compute_block_layout(
     compute_block_layout_inner(tree, node_id, inputs, block_ctx, None)
 }
 
-/// Measure a block container that establishes a block formatting context, and get the layouts that its
-/// children would have. Unlike a full layout, this leaves the layouts of its descendants alone. There
-/// are no children in the result if the inputs give the size of the container.
-pub fn measure_block_children(
+/// A child of a block container that is not out-of-flow, as [`compute_block_layout_with_children`] reports it
+#[derive(Debug, Clone, Copy)]
+pub struct BlockChildLayout {
+    /// The child
+    pub node_id: NodeId,
+    /// The layout of the child
+    pub layout: Layout,
+    /// The top of the child without its relative offset
+    pub flow_y: f32,
+    /// The requested baselines of the child, relative to the top of the container
+    pub baselines: Baselines,
+}
+
+/// Lay out or measure a block container that establishes a block formatting context, and get the layouts and
+/// baselines of its children. Unlike a full layout, a measurement leaves the layouts of its descendants alone.
+/// There are no children in its result if the inputs give the size of the container.
+pub fn compute_block_layout_with_children(
     tree: &mut impl LayoutBlockContainer,
     node_id: NodeId,
     inputs: LayoutInput,
-) -> (LayoutOutput, Vec<(NodeId, Layout)>) {
+) -> (LayoutOutput, Vec<BlockChildLayout>) {
     let mut children = Vec::new();
-    let inputs = LayoutInput { run_mode: RunMode::ComputeSize, ..inputs };
     let output = compute_block_layout_inner(tree, node_id, inputs, None, Some(&mut children));
     (output, children)
 }
 
-/// See [`compute_block_layout`] and [`measure_block_children`]
+/// See [`compute_block_layout`] and [`compute_block_layout_with_children`]
 fn compute_block_layout_inner(
     tree: &mut impl LayoutBlockContainer,
     node_id: NodeId,
     inputs: LayoutInput,
     block_ctx: Option<&mut BlockContext<'_>>,
-    measured_children: Option<&mut Vec<(NodeId, Layout)>>,
+    children: Option<&mut Vec<BlockChildLayout>>,
 ) -> LayoutOutput {
     let LayoutInput { known_dimensions, parent_size, run_mode, .. } = inputs;
     let style = tree.get_block_container_style(node_id);
@@ -560,7 +576,7 @@ fn compute_block_layout_inner(
             node_id,
             LayoutInput { known_dimensions: styled_based_known_dimensions, ..inputs },
             inherited_bfc,
-            measured_children,
+            children,
         ),
         _ => {
             let mut root_bfc = BlockFormattingContext::new();
@@ -570,7 +586,7 @@ fn compute_block_layout_inner(
                 node_id,
                 LayoutInput { known_dimensions: styled_based_known_dimensions, ..inputs },
                 &mut root_ctx,
-                measured_children,
+                children,
             )
         }
     };
@@ -589,7 +605,7 @@ fn compute_inner(
     node_id: NodeId,
     inputs: LayoutInput,
     #[allow(unused_mut)] mut block_ctx: &mut BlockContext<'_>,
-    measured_children: Option<&mut Vec<(NodeId, Layout)>>,
+    children: Option<&mut Vec<BlockChildLayout>>,
 ) -> LayoutOutput {
     let LayoutInput {
         known_dimensions, parent_size, available_space, run_mode, vertical_margins_are_collapsible, ..
@@ -768,6 +784,7 @@ fn compute_inner(
         tree,
         run_mode,
         requested_baselines,
+        children.is_some(),
         &mut items,
         container_outer_width,
         container_percentage_resolution_height,
@@ -826,6 +843,7 @@ fn compute_inner(
             if let Some(layout) = item.final_layout.as_mut() {
                 layout.location.y += group_offset;
             }
+            item.baselines = item.baselines.offset(group_offset);
             // The static positions of out-of-flow children move with the in-flow content
             if item.position.is_out_of_flow() {
                 item.static_position.y += group_offset;
@@ -909,14 +927,19 @@ fn compute_inner(
         oof_positioning_area: None,
     };
 
+    if let Some(children) = children {
+        children.extend(items.iter().filter_map(|item| {
+            let layout = item.final_layout?;
+            let flow_y = layout.location.y - item.relative_offset_y;
+            Some(BlockChildLayout { node_id: item.node_id, layout, flow_y, baselines: item.baselines })
+        }));
+    }
+
     // Short-circuit if computing size.
     //
     // Note: it is important that we return the margin-collapsing related outputs here as Parent block containers
     // rely on the `top_margin`/`bottom_margin` of their children to compute their own intrinsic height.
     if run_mode == RunMode::ComputeSize {
-        if let Some(children) = measured_children {
-            children.extend(items.iter().filter_map(|item| Some((item.node_id, item.final_layout?))));
-        }
         return output;
     }
 
@@ -1125,6 +1148,8 @@ fn generate_item_list(
                 static_position: Point::zero(),
                 can_be_collapsed_through: false,
                 final_layout: None,
+                baselines: Baselines::NONE,
+                relative_offset_y: 0.0,
                 oof_candidates: OofCandidates::new(),
             }
         })
@@ -1383,6 +1408,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
     tree: &mut Tree,
     run_mode: RunMode,
     requested_baselines: RequestedBaselines,
+    reports_children: bool,
     items: &mut [BlockItem],
     container_outer_width: f32,
     container_percentage_resolution_height: Option<f32>,
@@ -1582,6 +1608,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 let inset_offset = resolve_relative_offset(item, parent_size, direction, tree);
                 location.x += inset_offset.x;
                 location.y += inset_offset.y;
+                item.relative_offset_y = inset_offset.y;
 
                 // println!("BLOCK FLOATED BOX ({:?}) {:?}", item.node_id, float_direction);
                 // println!("w:{} h:{} x:{}, y:{}", margin_box.width, margin_box.height, location.x, location.y);
@@ -1659,8 +1686,8 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             // A block container's first baseline is that of its first in-flow child that has one,
             // so children are asked for it until one is found
             let child_requested_baselines = RequestedBaselines::new(
-                requested_baselines.first() && first_baseline.is_none(),
-                requested_baselines.last() && Some(index) == last_in_flow_index,
+                requested_baselines.first() && (reports_children || first_baseline.is_none()),
+                requested_baselines.last() && (reports_children || Some(index) == last_in_flow_index),
             );
 
             // The inputs to lay the item out with, given the stretch width available to it
@@ -2116,15 +2143,15 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
 
             // A block container's first baseline is the first baseline of its first in-flow child
             // that has one. The child's relative offset does not affect it.
-            if first_baseline.is_none() {
-                let child_baseline =
-                    child_first_baseline(item_layout.baselines.first(), item_layout.size.height, item.overflow.y);
-                first_baseline = child_baseline.map(|baseline| location.y - inset_offset.y + baseline);
-            }
-            let child_last_baseline =
-                child_last_baseline(item_layout.baselines.last(), item_layout.size.height, item.overflow.y);
-            if let Some(baseline) = child_last_baseline {
-                last_baseline = Some(location.y - inset_offset.y + baseline);
+            item.baselines = Baselines::new(
+                child_first_baseline(item_layout.baselines.first(), item_layout.size.height, item.overflow.y),
+                child_last_baseline(item_layout.baselines.last(), item_layout.size.height, item.overflow.y),
+            )
+            .offset(location.y - inset_offset.y);
+            item.relative_offset_y = inset_offset.y;
+            first_baseline = first_baseline.or(item.baselines.first());
+            if item.baselines.last().is_some() {
+                last_baseline = item.baselines.last();
             } else if requested_baselines.last() {
                 last_baseline_candidates.push((item.node_id, inputs, location.y - inset_offset.y));
             }

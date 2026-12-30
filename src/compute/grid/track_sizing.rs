@@ -25,7 +25,7 @@ struct ItemBatcher {
     /// The starting index of the current batch
     index_offset: usize,
     /// The span of the items in the current batch
-    current_span: u16,
+    current_span: u32,
     /// Whether the current batch of items cross a flexible track
     current_is_flex: bool,
 }
@@ -231,8 +231,8 @@ pub(super) fn compute_alignment_gutter_adjustment(
 #[inline(always)]
 pub(super) fn resolve_item_track_indexes(items: &mut [GridItem], column_counts: TrackCounts, row_counts: TrackCounts) {
     for item in items {
-        item.column_indexes = item.column.map(|line| line.into_track_vec_index(column_counts) as u16);
-        item.row_indexes = item.row.map(|line| line.into_track_vec_index(row_counts) as u16);
+        item.column_indexes = item.column.map(|line| line.into_track_vec_index(column_counts) as u32);
+        item.row_indexes = item.row.map(|line| line.into_track_vec_index(row_counts) as u32);
     }
 }
 

@@ -95,10 +95,10 @@ pub(in super::super) struct GridItem {
 
     /// The item's definite row-start and row-end (same as `row` field, except in a different coordinate system)
     /// (as indexes into the Vec<GridTrack> stored in a grid's AbstractAxisTracks)
-    pub row_indexes: Line<u16>,
+    pub row_indexes: Line<u32>,
     /// The items definite column-start and column-end (same as `column` field, except in a different coordinate system)
     /// (as indexes into the Vec<GridTrack> stored in a grid's AbstractAxisTracks)
-    pub column_indexes: Line<u16>,
+    pub column_indexes: Line<u32>,
 
     /// Whether the item crosses a flexible row
     pub crosses_flexible_row: bool,
@@ -217,7 +217,7 @@ impl GridItem {
     /// Set the columns that the item spans in the grid that has the given columns
     pub fn set_column(&mut self, column: Line<OriginZeroLine>, counts: TrackCounts, tracks: &[GridTrack]) {
         self.column = column;
-        self.column_indexes = column.map(|line| line.into_track_vec_index(counts) as u16);
+        self.column_indexes = column.map(|line| line.into_track_vec_index(counts) as u32);
         self.crosses_flexible_column = self.spans_track_matching(AbstractAxis::Inline, tracks, GridTrack::is_flexible);
         self.crosses_intrinsic_column =
             self.spans_track_matching(AbstractAxis::Inline, tracks, GridTrack::has_intrinsic_sizing_function);
@@ -226,7 +226,7 @@ impl GridItem {
     /// Set the rows that the item spans in the grid that has the given rows
     pub fn set_row(&mut self, row: Line<OriginZeroLine>, counts: TrackCounts, tracks: &[GridTrack]) {
         self.row = row;
-        self.row_indexes = row.map(|line| line.into_track_vec_index(counts) as u16);
+        self.row_indexes = row.map(|line| line.into_track_vec_index(counts) as u32);
         self.crosses_flexible_row = self.spans_track_matching(AbstractAxis::Block, tracks, GridTrack::is_flexible);
         self.crosses_intrinsic_row =
             self.spans_track_matching(AbstractAxis::Block, tracks, GridTrack::has_intrinsic_sizing_function);
@@ -304,7 +304,7 @@ impl GridItem {
     }
 
     /// This item's placement in the specified axis as GridTrackVec indices
-    pub fn placement_indexes(&self, axis: AbstractAxis) -> Line<u16> {
+    pub fn placement_indexes(&self, axis: AbstractAxis) -> Line<u32> {
         match axis {
             AbstractAxis::Block => self.row_indexes,
             AbstractAxis::Inline => self.column_indexes,
@@ -330,7 +330,7 @@ impl GridItem {
     }
 
     /// Returns the number of tracks that this item spans in the specified axis
-    pub fn span(&self, axis: AbstractAxis) -> u16 {
+    pub fn span(&self, axis: AbstractAxis) -> u32 {
         match axis {
             AbstractAxis::Block => self.row.span(),
             AbstractAxis::Inline => self.column.span(),

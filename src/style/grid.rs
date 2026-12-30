@@ -313,6 +313,12 @@ pub trait GridContainerStyle: CoreStyle {
     where
         Self: 'a;
 
+    /// Whether the grid is that of a table. Its rows are not limited in number like those of an ordinary grid.
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        false
+    }
+
     // FIXME: re-add default implemenations for grid_{template,auto}_{rows,columns} once the
     // associated_type_defaults feature (https://github.com/rust-lang/rust/issues/29661) is stabilised.
 
@@ -822,7 +828,7 @@ impl<S: CheapCloneStr> core::str::FromStr for GridPlacement<S> {
 
 impl<S: CheapCloneStr> GridPlacement<S> {
     /// Apply a mapping function if the [`GridPlacement`] is a `Line`. Otherwise return `self` unmodified.
-    pub fn into_origin_zero_placement_ignoring_named(&self, explicit_track_count: u16) -> OriginZeroGridPlacement {
+    pub fn into_origin_zero_placement_ignoring_named(&self, explicit_track_count: u32) -> OriginZeroGridPlacement {
         match self {
             Self::Auto => OriginZeroGridPlacement::Auto,
             // Spans are clamped between 1 (a zero span is an invalid value which is treated as 1)
@@ -830,7 +836,7 @@ impl<S: CheapCloneStr> GridPlacement<S> {
             Self::Span(span) => OriginZeroGridPlacement::Span((*span).clamp(1, MAX_GRID_TRACKS)),
             // Grid line zero is an invalid index, so it gets treated as Auto
             // See: https://developer.mozilla.org/en-US/docs/Web/CSS/grid-row-start#values
-            Self::Line(line) => match line.as_i16() {
+            Self::Line(line) => match line.as_i32() {
                 0 => OriginZeroGridPlacement::Auto,
                 _ => OriginZeroGridPlacement::Line(line.into_origin_zero_line(explicit_track_count)),
             },
@@ -842,7 +848,7 @@ impl<S: CheapCloneStr> GridPlacement<S> {
 
 impl<S: CheapCloneStr> Line<GridPlacement<S>> {
     /// Apply a mapping function if the [`GridPlacement`] is a `Line`. Otherwise return `self` unmodified.
-    pub fn into_origin_zero_ignoring_named(&self, explicit_track_count: u16) -> Line<OriginZeroGridPlacement> {
+    pub fn into_origin_zero_ignoring_named(&self, explicit_track_count: u32) -> Line<OriginZeroGridPlacement> {
         Line {
             start: self.start.into_origin_zero_placement_ignoring_named(explicit_track_count),
             end: self.end.into_origin_zero_placement_ignoring_named(explicit_track_count),
@@ -854,7 +860,7 @@ impl NonNamedGridPlacement {
     /// Apply a mapping function if the [`GridPlacement`] is a `Track`. Otherwise return `self` unmodified.
     pub fn into_origin_zero_placement(
         &self,
-        explicit_track_count: u16,
+        explicit_track_count: u32,
         // resolve_named: impl Fn(&str) -> Option<GridLine>
     ) -> OriginZeroGridPlacement {
         match self {
@@ -864,7 +870,7 @@ impl NonNamedGridPlacement {
             Self::Span(span) => OriginZeroGridPlacement::Span((*span).clamp(1, MAX_GRID_TRACKS)),
             // Grid line zero is an invalid index, so it gets treated as Auto
             // See: https://developer.mozilla.org/en-US/docs/Web/CSS/grid-row-start#values
-            Self::Line(line) => match line.as_i16() {
+            Self::Line(line) => match line.as_i32() {
                 0 => OriginZeroGridPlacement::Auto,
                 _ => OriginZeroGridPlacement::Line(line.into_origin_zero_line(explicit_track_count)),
             },
@@ -898,8 +904,8 @@ impl<S: CheapCloneStr> Line<GridPlacement<S>> {
     /// (0 is an invalid line in GridLine coordinates, and falls back to "auto" which is indefinite)
     pub fn is_definite(&self) -> bool {
         match (&self.start, &self.end) {
-            (GridPlacement::Line(line), _) if line.as_i16() != 0 => true,
-            (_, GridPlacement::Line(line)) if line.as_i16() != 0 => true,
+            (GridPlacement::Line(line), _) if line.as_i32() != 0 => true,
+            (_, GridPlacement::Line(line)) if line.as_i32() != 0 => true,
             (GridPlacement::NamedLine(_, _), _) => true,
             (_, GridPlacement::NamedLine(_, _)) => true,
             _ => false,
@@ -914,14 +920,14 @@ impl Line<NonNamedGridPlacement> {
     /// (0 is an invalid line in GridLine coordinates, and falls back to "auto" which is indefinite)
     pub fn is_definite(&self) -> bool {
         match (&self.start, &self.end) {
-            (GenericGridPlacement::Line(line), _) if line.as_i16() != 0 => true,
-            (_, GenericGridPlacement::Line(line)) if line.as_i16() != 0 => true,
+            (GenericGridPlacement::Line(line), _) if line.as_i32() != 0 => true,
+            (_, GenericGridPlacement::Line(line)) if line.as_i32() != 0 => true,
             _ => false,
         }
     }
 
     /// Apply a mapping function if the [`GridPlacement`] is a `Track`. Otherwise return `self` unmodified.
-    pub fn into_origin_zero(&self, explicit_track_count: u16) -> Line<OriginZeroGridPlacement> {
+    pub fn into_origin_zero(&self, explicit_track_count: u32) -> Line<OriginZeroGridPlacement> {
         Line {
             start: self.start.into_origin_zero_placement(explicit_track_count),
             end: self.end.into_origin_zero_placement(explicit_track_count),
@@ -934,8 +940,8 @@ impl Line<OriginZeroLine> {
     /// Areas entirely outside of the subgrid are moved into its nearest track.
     ///
     /// See: <https://www.w3.org/TR/css-grid-2/#subgrid-implicit>
-    pub(crate) fn clamp_to_adopted_tracks(self, track_count: u16) -> Self {
-        let last_line = track_count.clamp(1, MAX_GRID_TRACKS) as i16;
+    pub(crate) fn clamp_to_adopted_tracks(self, track_count: u32) -> Self {
+        let last_line = track_count.clamp(1, MAX_GRID_TRACKS as u32) as i32;
         let start = self.start.0.clamp(0, last_line - 1);
         let end = self.end.0.clamp(start + 1, last_line);
         Line { start: OriginZeroLine(start), end: OriginZeroLine(end) }
@@ -971,13 +977,13 @@ impl Line<OriginZeroGridPlacement> {
     }
 
     /// Clamp the placement into a subgridded axis, which has exactly `track_count` tracks and never gains implicit ones
-    pub(crate) fn clamp_to_adopted_tracks(self, track_count: u16) -> Self {
+    pub(crate) fn clamp_to_adopted_tracks(self, track_count: u32) -> Self {
         use OriginZeroGridPlacement as GP;
         if self.is_definite() {
             let lines = self.resolve_definite_grid_lines().clamp_to_adopted_tracks(track_count);
             return Line { start: GP::Line(lines.start), end: GP::Line(lines.end) };
         }
-        Line { start: GP::Span(self.indefinite_span().min(track_count)), end: GP::Auto }
+        Line { start: GP::Span((self.indefinite_span() as u32).min(track_count) as u16), end: GP::Auto }
     }
 
     /// For absolutely positioned items:

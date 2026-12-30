@@ -33,7 +33,9 @@ use crate::{CheapCloneStr, GridAreaAxis, GridPlacement};
 use core::ops::Range;
 use types::{GridItem, GridTrackKind, TrackCounts};
 
-pub(crate) use types::{GridCoordinate, GridLine, MAX_GRID_TRACKS, MAX_OZ_LINE, MIN_OZ_LINE, OriginZeroLine};
+pub(crate) use types::{
+    GridCoordinate, GridLine, MAX_GRID_TRACKS, MAX_OZ_LINE, MIN_OZ_LINE, OriginZeroLine, max_oz_line,
+};
 
 #[cfg(feature = "grid_lanes")]
 pub use lanes::{DetailedGridLanesInfo, DetailedGridLanesItemInfo, compute_grid_lanes_layout};
@@ -481,7 +483,7 @@ fn compute_explicit_track_counts(
     tree: &impl LayoutGridContainer,
     style: &impl GridContainerStyle,
     constants: &GridContainerConstants,
-) -> InBothAbsAxis<(u16, u16)> {
+) -> InBothAbsAxis<(u16, u32)> {
     let GridContainerConstants { padding_border_size, min_size, max_size, content_box_inset, outer_node_size, .. } =
         *constants;
 
@@ -555,10 +557,11 @@ fn place_grid<Tree: LayoutGridContainer>(
     // type CustomIdent<'a> = <<Tree as LayoutPartialTree>::CoreContainerStyle<'_> as CoreStyle>::CustomIdent;
     let mut name_resolver = NamedLineResolver::new(&style, col_auto_repetition_count, row_auto_repetition_count);
 
-    // Clamp the explicit grid to MAX_GRID_TRACKS tracks in each axis
+    // Clamp the explicit grid to MAX_GRID_TRACKS tracks in each axis. The template is clamped already.
     // https://www.w3.org/TR/css-grid-1/#overlarge-grids
-    let mut explicit_col_count = grid_template_col_count.max(name_resolver.area_column_count()).min(MAX_GRID_TRACKS);
-    let mut explicit_row_count = grid_template_row_count.max(name_resolver.area_row_count()).min(MAX_GRID_TRACKS);
+    let area_track_count = |count: u16| count.min(MAX_GRID_TRACKS) as u32;
+    let mut explicit_col_count = grid_template_col_count.max(area_track_count(name_resolver.area_column_count()));
+    let mut explicit_row_count = grid_template_row_count.max(area_track_count(name_resolver.area_row_count()));
 
     name_resolver.set_explicit_column_count(explicit_col_count);
     name_resolver.set_explicit_row_count(explicit_row_count);
@@ -1541,8 +1544,8 @@ impl<S: CheapCloneStr> DetailedGridTracksInfo<S> {
             explicit: self.explicit_tracks,
             positive_implicit: self.positive_implicit_tracks,
         };
-        let min_line = -(track_counts.negative_implicit as i16);
-        let max_line = (track_counts.explicit + track_counts.positive_implicit) as i16;
+        let min_line = -(track_counts.negative_implicit as i32);
+        let max_line = (track_counts.explicit + track_counts.positive_implicit) as i32;
         // Resolve the placement to a pair of (sorted) lines first, and only then treat lines
         // that fall outside the grid as `auto`. A placement whose lines end up swapped (e.g.
         // `grid-column: 3 / 1`, or a non-existent named line which resolves past the end of the
@@ -1683,11 +1686,11 @@ impl<S: CheapCloneStr> DetailedGridInfo<S> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DetailedGridTracksInfo<S: CheapCloneStr = DefaultCheapStr> {
     /// Number of leading implicit grid tracks
-    pub negative_implicit_tracks: u16,
+    pub negative_implicit_tracks: u32,
     /// Number of explicit grid tracks
-    pub explicit_tracks: u16,
+    pub explicit_tracks: u32,
     /// Number of trailing implicit grid tracks
-    pub positive_implicit_tracks: u16,
+    pub positive_implicit_tracks: u32,
 
     /// The start and end position of each track relative to the grid container's border box.
     /// These positions account for the container's border and padding, the `gap` property,
@@ -1854,13 +1857,13 @@ impl<S: CheapCloneStr> DetailedGridTracksInfo<S> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DetailedGridItemsInfo {
     /// row-start with 1-indexed grid line numbers
-    pub row_start: u16,
+    pub row_start: u32,
     /// row-end with 1-indexed grid line numbers
-    pub row_end: u16,
+    pub row_end: u32,
     /// column-start with 1-indexed grid line numbers
-    pub column_start: u16,
+    pub column_start: u32,
     /// column-end with 1-indexed grid line numbers
-    pub column_end: u16,
+    pub column_end: u32,
 }
 
 /// Grid area information from the placement algorithm
@@ -1870,7 +1873,7 @@ impl DetailedGridItemsInfo {
     fn from_grid_item(grid_item: &GridItem) -> Self {
         /// Conversion from the indexes of Vec<GridTrack> into 1-indexed grid line numbers. See [`GridItem::row_indexes`] or [`GridItem::column_indexes`]
         #[inline(always)]
-        fn to_one_indexed_grid_line(grid_track_index: u16) -> u16 {
+        fn to_one_indexed_grid_line(grid_track_index: u32) -> u32 {
             grid_track_index / 2 + 1
         }
 

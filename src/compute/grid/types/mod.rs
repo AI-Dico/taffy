@@ -8,7 +8,9 @@ mod named;
 
 // Publish only locally in the grid module
 pub(super) use cell_occupancy::{CellOccupancyMatrix, CellOccupancyState};
-pub(crate) use coordinates::{GridCoordinate, GridLine, MAX_GRID_TRACKS, MAX_OZ_LINE, MIN_OZ_LINE, OriginZeroLine};
+pub(crate) use coordinates::{
+    GridCoordinate, GridLine, MAX_GRID_TRACKS, MAX_OZ_LINE, MIN_OZ_LINE, OriginZeroLine, max_oz_line,
+};
 pub(super) use grid_item::{GridItem, LiftedItem};
 pub(super) use grid_track::GridTrack;
 pub(super) use grid_track_counts::TrackCounts;

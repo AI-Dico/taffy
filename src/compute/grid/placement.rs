@@ -1,7 +1,7 @@
 //! Implements placing items in the grid and resolving the implicit grid.
 //! <https://www.w3.org/TR/css-grid-1/#placement>
 use super::types::{CellOccupancyMatrix, CellOccupancyState, GridItem};
-use super::{MAX_OZ_LINE, MIN_OZ_LINE, OriginZeroLine};
+use super::{MIN_OZ_LINE, OriginZeroLine, max_oz_line};
 use crate::geometry::Line;
 use crate::geometry::{AbsoluteAxis, InBothAbsAxis};
 use crate::style::{GridAutoFlow, OriginZeroGridPlacement};
@@ -15,10 +15,7 @@ fn advance_position(position: OriginZeroLine) -> OriginZeroLine {
 #[inline]
 /// Resolves an indefinite span starting at `position`.
 fn resolve_indefinite_grid_span(position: OriginZeroLine, span: u16) -> Line<OriginZeroLine> {
-    let position = position.0 as i32;
-    let span = span as i32;
-    let line = |value: i32| OriginZeroLine(value.clamp(i16::MIN as i32, i16::MAX as i32) as i16);
-    Line { start: line(position), end: line(position + span) }
+    Line { start: position, end: OriginZeroLine(position.0.saturating_add(span as i32)) }
 }
 
 /// A grid item's `grid-row`/`grid-column` styles with named lines resolved, in origin-zero coordinates
@@ -40,7 +37,7 @@ pub(super) fn place_grid_items(
     items: &mut [GridItem],
     placements: &[ItemPlacement],
     grid_auto_flow: GridAutoFlow,
-    adopted_track_counts: InBothAbsAxis<Option<u16>>,
+    adopted_track_counts: InBothAbsAxis<Option<u32>>,
 ) {
     debug_assert_eq!(items.len(), placements.len());
     let primary_axis = grid_auto_flow.primary_axis();
@@ -308,9 +305,10 @@ fn place_indefinitely_positioned_item(
 /// Items placed outside of the limited grid are clamped into it.
 ///
 /// See: <https://www.w3.org/TR/css-grid-1/#overlarge-grids>
-fn clamp_span_to_limited_grid(span: Line<OriginZeroLine>) -> Line<OriginZeroLine> {
-    let start = span.start.0.clamp(MIN_OZ_LINE, MAX_OZ_LINE - 1);
-    let end = span.end.0.clamp(start + 1, MAX_OZ_LINE);
+fn clamp_span_to_limited_grid(span: Line<OriginZeroLine>, explicit_track_count: u32) -> Line<OriginZeroLine> {
+    let max_line = max_oz_line(explicit_track_count);
+    let start = span.start.0.clamp(MIN_OZ_LINE, max_line - 1);
+    let end = span.end.0.clamp(start + 1, max_line);
     Line { start: OriginZeroLine(start), end: OriginZeroLine(end) }
 }
 
@@ -323,7 +321,7 @@ fn record_grid_placement(
     primary_span: Line<OriginZeroLine>,
     secondary_span: Line<OriginZeroLine>,
     placement_type: CellOccupancyState,
-    adopted_track_counts: InBothAbsAxis<Option<u16>>,
+    adopted_track_counts: InBothAbsAxis<Option<u32>>,
 ) {
     #[cfg(test)]
     println!("BEFORE placement:");
@@ -334,7 +332,7 @@ fn record_grid_placement(
     // implicit grid (https://www.w3.org/TR/css-grid-1/#overlarge-grids)
     let clamp_span = |span: Line<OriginZeroLine>, axis: AbsoluteAxis| match adopted_track_counts.get(axis) {
         Some(track_count) => span.clamp_to_adopted_tracks(track_count),
-        None => clamp_span_to_limited_grid(span),
+        None => clamp_span_to_limited_grid(span, cell_occupancy_matrix.track_counts(axis).explicit),
     };
     let primary_span = clamp_span(primary_span, primary_axis);
     let secondary_span = clamp_span(secondary_span, primary_axis.other_axis());
@@ -375,11 +373,11 @@ mod tests {
 
         use super::super::place_grid_items;
 
-        type ExpectedPlacement = (i16, i16, i16, i16);
+        type ExpectedPlacement = (i32, i32, i32, i32);
 
         fn placement_test_runner(
-            explicit_col_count: u16,
-            explicit_row_count: u16,
+            explicit_col_count: u32,
+            explicit_row_count: u32,
             children: Vec<(usize, Style, ExpectedPlacement)>,
             expected_col_counts: TrackCounts,
             expected_row_counts: TrackCounts,
@@ -649,7 +647,7 @@ mod tests {
 
     #[test]
     fn auto_placement_cursor_saturates_at_integer_bounds() {
-        assert_eq!(advance_position(OriginZeroLine(i16::MAX)), OriginZeroLine(i16::MAX));
+        assert_eq!(advance_position(OriginZeroLine(i32::MAX)), OriginZeroLine(i32::MAX));
     }
 
     #[test]
@@ -672,8 +670,8 @@ mod tests {
     #[test]
     fn indefinite_spans_saturate_at_integer_bounds() {
         assert_eq!(
-            resolve_indefinite_grid_span(OriginZeroLine(i16::MAX), 1),
-            Line { start: OriginZeroLine(i16::MAX), end: OriginZeroLine(i16::MAX) }
+            resolve_indefinite_grid_span(OriginZeroLine(i32::MAX), 1),
+            Line { start: OriginZeroLine(i32::MAX), end: OriginZeroLine(i32::MAX) }
         );
     }
 }
