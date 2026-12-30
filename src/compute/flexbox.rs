@@ -20,14 +20,17 @@ use crate::util::MaybeMath;
 use crate::util::debug::debug_log;
 use crate::util::sys::{Vec, f32_max, f32_min, new_vec_with_capacity};
 use crate::util::{MaybeResolve, ResolveOrZero};
-use crate::{BoxGenerationMode, BoxSizing, Dimension, Direction, RequestedAxis};
+use crate::{AbsoluteAxis, BoxGenerationMode, BoxSizing, Dimension, Direction, RequestedAxis};
 
 use super::common::alignment::apply_alignment_fallback;
 #[cfg(feature = "content_size")]
 use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
-use super::common::sizing_keyword::{SizingKeywordResolution, own_limits, resolve_sizing_keyword};
+use super::common::sizing_keyword::{
+    KeywordLimits, SizingKeywordResolution, own_limits, resolve_fit_content_limits, resolve_limit,
+    resolve_sizing_keyword,
+};
 
 /// The intermediate results of a flexbox calculation for a single item
 struct FlexItem {
@@ -46,6 +49,13 @@ struct FlexItem {
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item
     max_size: Size<Option<f32>>,
+    /// Whether `min_size` and `max_size` leave out sizing keywords until [`resolve_keyword_limits`] sets them
+    has_keyword_limits: bool,
+    /// Whether the item can be measured without the parent size. Nested items with such limits would take
+    /// exponential time if they were measured in more ways than their caches hold.
+    ignores_parent_size: bool,
+    /// The height of the content, if a sizing keyword in the item's `min_size` or `max_size` has needed it
+    content_height: Option<f32>,
     /// The aspect ratio of this item
     aspect_ratio: Option<f32>,
     /// The cross-alignment of this item
@@ -146,6 +156,14 @@ impl FlexItem {
         !self.margin_is_auto.cross_start(dir)
             && !self.margin_is_auto.cross_end(dir)
             && (cross_size.is_stretch() || (self.align_self == AlignSelf::STRETCH && cross_size.is_auto()))
+    }
+
+    /// The mode that the item is measured and laid out with. The cross size of an item of a row is limited like
+    /// that of a block: percentages in the item resolve against its specified height. For the content-based main
+    /// size of an item of a column they do not.
+    #[inline(always)]
+    fn sizing_mode(&self, dir: FlexDirection) -> SizingMode {
+        if self.has_keyword_limits && dir.is_row() { SizingMode::KeywordLimited } else { SizingMode::ContentSize }
     }
 
     /// Returns true if the item participates in baseline alignment: it has `align-self: baseline`
@@ -866,6 +884,8 @@ fn generate_anonymous_flex_items(
             } else {
                 Size::ZERO
             };
+            let has_keyword_limits = KeywordLimits::applies_to(&child_style);
+            let padding_style = child_style.padding();
             FlexItem {
                 node: child,
                 order: index as u32,
@@ -883,6 +903,12 @@ fn generate_anonymous_flex_items(
                     .max_size()
                     .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
                     .maybe_add(box_sizing_adjustment),
+                has_keyword_limits,
+                ignores_parent_size: has_keyword_limits
+                    && ![padding_style.left, padding_style.right, padding_style.top, padding_style.bottom]
+                        .iter()
+                        .any(|side| side.into_raw().uses_percentage()),
+                content_height: None,
                 aspect_ratio,
 
                 relative_inset: if child_style.position() == Position::Relative {
@@ -975,6 +1001,76 @@ fn determine_available_space(
     Size { width, height }
 }
 
+/// The known dimensions, the parent size and the available space to measure an item with
+type MeasureInputs = (Size<Option<f32>>, Size<Option<f32>>, Size<AvailableSpace>);
+
+/// Set the minimum and maximum size of an item in `axis` if they are sizing keywords.
+///
+/// `fit-content` fits the available space of `measure_inputs`. Without them, only `stretch` is resolved.
+fn resolve_keyword_limits(
+    tree: &mut impl LayoutFlexboxContainer,
+    item: &mut FlexItem,
+    constants: &AlgoConstants,
+    axis: AbsoluteAxis,
+    stretch_size: Option<f32>,
+    measure_inputs: Option<MeasureInputs>,
+) {
+    let style = tree.get_flexbox_child_style(item.node);
+    let limits = (style.min_size().get_abs(axis), style.max_size().get_abs(axis));
+    // Percentage padding, if the item is measured without the width that it is a fraction of
+    let parent_width = measure_inputs.and_then(|(_, parent_size, _)| parent_size.width);
+    let measured_padding = style.padding().resolve_or_zero(parent_width, |val, basis| tree.calc(val, basis));
+    let extra_padding = item.padding.horizontal_axis_sum() - measured_padding.horizontal_axis_sum();
+    drop(style);
+    let (min_style, max_style) = resolve_fit_content_limits(
+        limits,
+        item.margin.horizontal_axis_sum(),
+        constants.node_inner_size.width,
+        |val, basis| tree.calc(val, basis),
+    );
+
+    let sizing_mode = item.sizing_mode(constants.dir);
+    let mut resolve = |limit: Dimension| {
+        let Some((known_dimensions, parent_size, available_space)) = measure_inputs else {
+            return stretch_size.filter(|_| limit.is_stretch());
+        };
+        resolve_limit(limit, available_space.get_abs(axis), stretch_size, |space| {
+            // In the block axis, all of the content keywords are the automatic height
+            let available_space = match axis {
+                AbsoluteAxis::Horizontal => Size { width: space.maybe_sub(extra_padding), ..available_space },
+                AbsoluteAxis::Vertical => available_space,
+            };
+            let size = tree.measure_child_size(
+                item.node,
+                known_dimensions,
+                parent_size,
+                available_space,
+                sizing_mode,
+                axis,
+                Line::FALSE,
+            );
+            if axis == AbsoluteAxis::Vertical {
+                item.content_height = Some(size);
+                return size;
+            }
+            size + extra_padding
+        })
+    };
+    // An indefinite `stretch` is not the automatic minimum size
+    let min = resolve(min_style).or(if min_style.is_stretch() { Some(0.0) } else { None });
+    let max = resolve(max_style);
+    match axis {
+        AbsoluteAxis::Horizontal => {
+            item.min_size.width = min.or(item.min_size.width);
+            item.max_size.width = max.or(item.max_size.width);
+        }
+        AbsoluteAxis::Vertical => {
+            item.min_size.height = min.or(item.min_size.height);
+            item.max_size.height = max.or(item.max_size.height);
+        }
+    }
+}
+
 /// Determine the flex base size and hypothetical main size of each item.
 ///
 /// # [9.2. Line Length Determination](https://www.w3.org/TR/css-flexbox-1/#line-sizing)
@@ -1012,17 +1108,32 @@ fn determine_flex_base_size(
     let dir = constants.dir;
 
     for child in flex_items.iter_mut() {
-        let child_style = tree.get_flexbox_child_style(child.node);
-
         // Parent size for child sizing
         let cross_axis_parent_size = constants.node_inner_size.cross(dir);
-        let child_parent_size = Size::from_cross(dir, cross_axis_parent_size);
+        let mut child_parent_size = Size::from_cross(dir, cross_axis_parent_size);
+
+        if child.has_keyword_limits {
+            if child.ignores_parent_size {
+                child_parent_size = Size::NONE;
+            }
+            let margin = child.margin.cross_axis_sum(dir);
+            let stretch_size = cross_axis_parent_size.map(|size| constants.divided_cross_space(size));
+            let stretch_size = stretch_size.maybe_sub(margin).maybe_max(0.0);
+            let fit_space = available_space.cross(dir).maybe_sub(margin).maybe_max(0.0);
+            let fit_space = stretch_size.map_or(fit_space, AvailableSpace::Definite);
+            // The height of the content depends on the main size of an item of a row
+            let measure_inputs =
+                constants.is_column.then_some((Size::NONE, Size::NONE, Size::MAX_CONTENT.with_cross(dir, fit_space)));
+            resolve_keyword_limits(tree, child, constants, dir.cross_axis(), stretch_size, measure_inputs);
+        }
+
+        let child_style = tree.get_flexbox_child_style(child.node);
 
         // Available space for child sizing (excluding the child's margins)
         // Min/max sizes transferred through the aspect ratio are taken into account here
         // https://github.com/w3c/csswg-drafts/issues/10997
         let transferred_min_size = child.min_size.maybe_apply_aspect_ratio(child.aspect_ratio);
-        let transferred_max_size = child.max_size.maybe_apply_aspect_ratio(child.aspect_ratio);
+        let mut transferred_max_size = child.max_size.maybe_apply_aspect_ratio(child.aspect_ratio);
         let child_min_cross = transferred_min_size.cross(dir);
         let child_max_cross = transferred_max_size.cross(dir);
 
@@ -1081,6 +1192,22 @@ fn determine_flex_base_size(
             .maybe_add(box_sizing_adjustment);
 
         drop(child_style);
+
+        if child.has_keyword_limits {
+            let margin = child.margin.main_axis_sum(dir);
+            let stretch_size = percent_resolution_main_size.maybe_sub(margin).maybe_max(0.0);
+            let fit_space = match available_space.main(dir) {
+                AvailableSpace::MinContent => AvailableSpace::MinContent,
+                // The height is not limited by the space, as for the flex base size
+                _ if constants.is_column => AvailableSpace::MaxContent,
+                space => stretch_size.map_or(space.maybe_sub(margin).maybe_max(0.0), AvailableSpace::Definite),
+            };
+            let child_available_space =
+                Size::MAX_CONTENT.with_main(dir, fit_space).with_cross(dir, cross_axis_available_space);
+            let measure_inputs = (child_known_dimensions, child_parent_size, child_available_space);
+            resolve_keyword_limits(tree, child, constants, dir.main_axis(), stretch_size, Some(measure_inputs));
+            transferred_max_size = child.max_size.maybe_apply_aspect_ratio(child.aspect_ratio);
+        }
 
         child.flex_basis = 'flex_basis: {
             // A. If the item has a definite used flex basis, that’s the flex base size.
@@ -1199,7 +1326,7 @@ fn determine_flex_base_size(
                 child_known_dimensions,
                 child_parent_size,
                 child_available_space,
-                SizingMode::ContentSize,
+                child.sizing_mode(dir),
                 dir.main_axis(),
                 Line::FALSE,
             );
@@ -1241,7 +1368,7 @@ fn determine_flex_base_size(
                     child_known_dimensions,
                     child_parent_size,
                     child_available_space,
-                    SizingMode::ContentSize,
+                    child.sizing_mode(dir),
                     dir.main_axis(),
                     Line::FALSE,
                 )
@@ -1468,7 +1595,9 @@ fn item_known_dimension_definiteness(constants: &AlgoConstants, item: &FlexItem)
         let cross_size = item.size_style.cross(dir);
         let is_stretched = !has_cross_auto_margins
             && (cross_size.is_stretch() || (item.align_self == AlignSelf::STRETCH && cross_size.is_auto()));
-        is_stretched || item.size.cross(dir).is_some()
+        // Percentages do not resolve against a height that comes from the content
+        (is_stretched || item.size.cross(dir).is_some())
+            && item.content_height.is_none_or(|height| height != item.target_size.height)
     } else {
         constants.has_definite_main_size || item.flex_basis_is_definite
     };
@@ -1491,6 +1620,9 @@ fn determine_container_main_size(
             AvailableSpace::Definite(main_axis_available_space) => {
                 let main_axis_gap = constants.gap.main(constants.dir);
                 let item_main_length = |child: &FlexItem| {
+                    if child.has_keyword_limits {
+                        return child.hypothetical_outer_size.main(constants.dir);
+                    }
                     let padding_border_sum = (child.padding + child.border).main_axis_sum(constants.dir);
                     (child.flex_basis.maybe_max(child.min_size.main(constants.dir))
                         + child.margin.main_axis_sum(constants.dir))
@@ -1681,7 +1813,7 @@ fn determine_container_main_size(
                                     child_known_dimensions,
                                     constants.node_inner_size,
                                     child_available_space,
-                                    SizingMode::ContentSize,
+                                    item.sizing_mode(dir),
                                     dir.main_axis(),
                                     Line::FALSE,
                                 );
@@ -2025,6 +2157,24 @@ fn determine_hypothetical_cross_size(
     for child in line.items.iter_mut() {
         let padding_border_sum = (child.padding + child.border).cross_axis_sum(constants.dir);
 
+        // The width was limited before the flex base size was determined. The height is limited by that of the
+        // content at the used width.
+        if child.has_keyword_limits && constants.is_row {
+            let known_dimensions = Size { width: Some(child.target_size.width), height: None };
+            let margin = child.margin.sum_axes();
+            let height = available_space.height;
+            let measure_space = Size {
+                width: AvailableSpace::Definite((constants.container_size.width - margin.width).max(0.0)),
+                height: height.map_definite_value(|val| (constants.divided_cross_space(val) - margin.height).max(0.0)),
+            };
+            let stretch_size = constants
+                .node_inner_size
+                .height
+                .map(|height| (constants.divided_cross_space(height) - margin.height).max(0.0));
+            let measure_inputs = (known_dimensions, constants.node_inner_size, measure_space);
+            resolve_keyword_limits(tree, child, constants, AbsoluteAxis::Vertical, stretch_size, Some(measure_inputs));
+        }
+
         // An item that will be stretched to a line whose cross size is already known is not measured: its
         // hypothetical cross size would be used neither for the line nor for the item
         // (see `calculate_cross_size` and `determine_used_cross_size`)
@@ -2086,12 +2236,17 @@ fn determine_hypothetical_cross_size(
             _ => child_available_cross,
         };
 
+        // The height of the content of an item of a row may have been measured already
+        let content_height = child.content_height.filter(|_| constants.is_row);
+        let child_cross = child_cross
+            .or(content_height.maybe_clamp(transferred_min_cross, transferred_max_cross).maybe_max(padding_border_sum));
+
         let child_inner_cross = child_cross.unwrap_or_else(|| {
             tree.compute_child_layout(
                 child.node,
                 LayoutInput {
                     run_mode: RunMode::ComputeSize,
-                    sizing_mode: SizingMode::ContentSize,
+                    sizing_mode: child.sizing_mode(constants.dir),
                     axis: constants.dir.cross_axis().into(),
                     known_dimensions: Size {
                         width: if constants.is_row { child.target_size.width.into() } else { child_cross },
@@ -2114,6 +2269,7 @@ fn determine_hypothetical_cross_size(
         });
         let child_outer_cross = child_inner_cross + child.margin.cross_axis_sum(constants.dir);
 
+        child.target_size.set_cross(constants.dir, child_inner_cross);
         child.hypothetical_inner_size.set_cross(constants.dir, child_inner_cross);
         child.hypothetical_outer_size.set_cross(constants.dir, child_outer_cross);
     }
@@ -2155,7 +2311,7 @@ fn calculate_children_base_lines(
                 child.node,
                 LayoutInput {
                     run_mode: RunMode::PerformLayout,
-                    sizing_mode: SizingMode::ContentSize,
+                    sizing_mode: child.sizing_mode(constants.dir),
                     axis: RequestedAxis::Both,
                     known_dimensions: Size {
                         width: if constants.is_row {
@@ -2308,7 +2464,7 @@ fn handle_align_content_stretch(flex_lines: &mut [FlexLine], node_size: Size<Opt
 ///   **Note that this step does not affect the main size of the flex item, even if it has an intrinsic aspect ratio**.
 #[inline]
 fn determine_used_cross_size(
-    tree: &impl LayoutFlexboxContainer,
+    tree: &mut impl LayoutFlexboxContainer,
     flex_lines: &mut [FlexLine],
     constants: &AlgoConstants,
 ) {
@@ -2316,6 +2472,17 @@ fn determine_used_cross_size(
         let line_cross_size = line.cross_size;
 
         for child in line.items.iter_mut() {
+            // A limit of `stretch` fills the line. (An item aligned by its baseline has been laid out already. Doing
+            // that again with another height would take exponential time for nested containers.)
+            if child.has_keyword_limits && !child.participates_in_baseline_alignment(constants.dir) {
+                let stretch_size = (line_cross_size - child.margin.cross_axis_sum(constants.dir)).max(0.0);
+                let axis = constants.dir.cross_axis();
+                resolve_keyword_limits(tree, child, constants, axis, Some(stretch_size), None);
+                let (min, max) = (child.min_size.cross(constants.dir), child.max_size.cross(constants.dir));
+                let cross_size = child.hypothetical_inner_size.cross(constants.dir).maybe_clamp(min, max);
+                child.hypothetical_inner_size.set_cross(constants.dir, cross_size);
+            }
+
             let child_style = tree.get_flexbox_child_style(child.node);
             // A cross size of `stretch` stretches to the flex line like align-self: stretch
             // (but regardless of the alignment style)
@@ -2336,7 +2503,7 @@ fn determine_used_cross_size(
 
                     (line_cross_size - child.margin.cross_axis_sum(constants.dir)).max(0.0).maybe_clamp(
                         child.min_size.cross(constants.dir),
-                        max_size_ignoring_aspect_ratio.cross(constants.dir),
+                        max_size_ignoring_aspect_ratio.or(child.max_size).cross(constants.dir),
                     )
                 } else {
                     child.hypothetical_inner_size.cross(constants.dir)
@@ -2652,7 +2819,7 @@ fn calculate_flex_item(
         item.node,
         LayoutInput {
             run_mode: RunMode::PerformLayout,
-            sizing_mode: SizingMode::ContentSize,
+            sizing_mode: item.sizing_mode(direction),
             axis: RequestedAxis::Both,
             known_dimensions: item.target_size.map(|s| s.into()),
             known_dimensions_are_definite: item_known_dimension_definiteness,
@@ -2885,7 +3052,7 @@ fn item_baselines(
         item.node,
         LayoutInput {
             run_mode: RunMode::ComputeSize,
-            sizing_mode: SizingMode::ContentSize,
+            sizing_mode: item.sizing_mode(dir),
             axis: RequestedAxis::Both,
             known_dimensions: item.target_size.map(|s| s.into()),
             known_dimensions_are_definite: item_known_dimension_definiteness(constants, item),

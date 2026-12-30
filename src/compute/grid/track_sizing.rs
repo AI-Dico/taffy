@@ -7,9 +7,7 @@ use crate::geometry::{AbstractAxis, Line, Size};
 use crate::style::CalcHandle;
 use crate::style::{AlignContent, AlignContentKeyword, AvailableSpace};
 use crate::style_helpers::TaffyMinContent;
-use crate::tree::{
-    LayoutInput, LayoutPartialTree, LayoutPartialTreeExt, RequestedAxis, RequestedBaselines, RunMode, SizingMode,
-};
+use crate::tree::{LayoutInput, LayoutPartialTree, LayoutPartialTreeExt, RequestedAxis, RequestedBaselines, RunMode};
 use crate::util::sys::{Vec, f32_max, f32_min};
 use crate::util::{FrontBackVecBuilder, MaybeMath, ResolveOrZero};
 
@@ -506,7 +504,7 @@ pub(super) fn resolve_item_baselines(
                 item.node,
                 LayoutInput {
                     run_mode: RunMode::ComputeSize,
-                    sizing_mode: SizingMode::InherentSize,
+                    sizing_mode: item.sizing_mode(),
                     axis: RequestedAxis::Both,
                     known_dimensions: Size::NONE,
                     known_dimensions_are_definite: Size { width: true, height: true },

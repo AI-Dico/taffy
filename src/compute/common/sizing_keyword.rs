@@ -178,24 +178,59 @@ pub(crate) fn resolve_absolute_sizing_keywords(
 
 /// Whether a limit (a `min_size` or `max_size` in one axis) is a keyword for the size of the box's content
 fn is_content_limit(limit: Dimension) -> bool {
-    matches!(
-        limit.tag(),
-        CompactLength::MIN_CONTENT_TAG | CompactLength::MAX_CONTENT_TAG | CompactLength::FIT_CONTENT_KEYWORD_TAG
-    )
+    limit.is_sizing_keyword() && !limit.is_stretch()
 }
 
-/// Whether either limit in an axis is a sizing keyword. `fit-content(...)` is not supported: it behaves as `auto`.
-#[inline(always)]
-fn is_keyword_axis(min: Dimension, max: Dimension) -> bool {
-    (min.is_sizing_keyword() || max.is_sizing_keyword())
-        && [min, max].iter().any(|limit| is_content_limit(*limit) || limit.is_stretch())
+/// The minimum and maximum width with `fit-content(...)` as the border-box width that fits its argument, which is a
+/// margin-box width. If it has a percentage of an unknown width, it is what the initial value fits.
+pub(crate) fn resolve_fit_content_limits(
+    (min, max): (Dimension, Dimension),
+    margin: f32,
+    percent_resolution_basis: Option<f32>,
+    calc_resolver: impl Fn(CalcHandle, f32) -> f32,
+) -> (Dimension, Dimension) {
+    let resolve = |limit: Dimension, initial: Dimension| {
+        if !limit.into_raw().is_fit_content() {
+            return limit;
+        }
+        match resolve_sizing_keyword(limit, None, percent_resolution_basis, &calc_resolver) {
+            Some(SizingKeywordResolution::Measure(AvailableSpace::Definite(width))) => {
+                Dimension::fit_content_px(f32_max(width - margin, 0.0))
+            }
+            _ => initial,
+        }
+    };
+    (resolve(min, Dimension::min_content()), resolve(max, Dimension::max_content()))
+}
+
+/// The size of a box whose minimum or maximum size is the sizing keyword `limit`, or `None` if `limit` is not
+/// a keyword or behaves as the initial value. `fit-content` is the size of the content in `fit_space`. See
+/// [`resolve_fit_content_limits`] for `fit-content(...)`.
+#[inline]
+pub(crate) fn resolve_limit(
+    limit: Dimension,
+    fit_space: AvailableSpace,
+    stretch_size: Option<f32>,
+    mut measure: impl FnMut(AvailableSpace) -> f32,
+) -> Option<f32> {
+    match limit.tag() {
+        CompactLength::MIN_CONTENT_TAG => Some(measure(AvailableSpace::MinContent)),
+        CompactLength::MAX_CONTENT_TAG => Some(measure(AvailableSpace::MaxContent)),
+        CompactLength::FIT_CONTENT_KEYWORD_TAG => Some(measure(fit_space)),
+        CompactLength::FIT_CONTENT_PX_TAG => Some(measure(AvailableSpace::Definite(limit.value()))),
+        CompactLength::STRETCH_TAG => stretch_size,
+        _ => None,
+    }
 }
 
 /// The minimum and maximum size that a box applies to itself.
 ///
-/// In [`SizingMode::KeywordLimited`] a known dimension is limited already. An automatic size is not, but no
-/// maximum counts if the content is the minimum. The other sizing keywords do not limit an automatic height,
-/// except for `stretch`, which the parent turns into a known dimension.
+/// In [`SizingMode::KeywordLimited`] a known dimension is limited already, and the parent limits an automatic
+/// width. An automatic height is not limited, but no maximum counts if the content is the minimum. The other
+/// sizing keywords do not limit it, except for `stretch`, which the parent turns into a known dimension.
+///
+/// In [`SizingMode::ContentSize`] the parent applies the limits to what the box returns. A length must not limit
+/// the content before a keyword for the size of that content does.
 #[inline(always)]
 pub fn own_limits(
     sizing_mode: SizingMode,
@@ -204,24 +239,26 @@ pub fn own_limits(
     min_size: Size<Option<f32>>,
     max_size: Size<Option<f32>>,
 ) -> (Size<Option<f32>>, Size<Option<f32>>) {
-    if sizing_mode != SizingMode::KeywordLimited {
-        return (min_size, max_size);
+    match sizing_mode {
+        SizingMode::InherentSize => (min_size, max_size),
+        SizingMode::ContentSize if KeywordLimits::applies_to(style) => (Size::NONE, Size::NONE),
+        SizingMode::ContentSize => (min_size, max_size),
+        SizingMode::KeywordLimited => {
+            let is_unknown = known_dimensions.height.is_none();
+            let has_max = is_unknown && !is_content_limit(style.min_size().height);
+            (
+                Size { width: None, height: min_size.height.filter(|_| is_unknown) },
+                Size { width: None, height: max_size.height.filter(|_| has_max) },
+            )
+        }
     }
-    let is_unknown = known_dimensions.map(|dimension| dimension.is_none());
-    let min_style = style.min_size();
-    (
-        min_size.zip_map(is_unknown, |min, is_unknown| min.filter(|_| is_unknown)),
-        Size {
-            width: max_size.width.filter(|_| is_unknown.width && !is_content_limit(min_style.width)),
-            height: max_size.height.filter(|_| is_unknown.height && !is_content_limit(min_style.height)),
-        },
-    )
 }
 
 /// The size styles of a box with a sizing keyword in its `min_size` or `max_size`.
 ///
 /// The box can not apply such limits itself, as they depend on its content and on the space around it. Its
-/// parent uses this to turn them into known dimensions. This is not for tables, which resolve their own width.
+/// parent uses this to turn them into known dimensions. Block containers do not do that for tables, which resolve
+/// their own width.
 /// Replaced elements and form controls are not supported.
 #[derive(Debug, Clone, Copy)]
 pub struct KeywordLimits {
@@ -237,6 +274,8 @@ pub struct KeywordLimits {
     max_size: Size<Option<f32>>,
     /// The sum of the padding and border
     padding_border: Size<f32>,
+    /// The part of `padding_border.width` that is a fraction of the parent's width
+    percentage_padding: f32,
     /// The part of `padding_border` that the size styles do not include
     box_sizing_adjustment: Size<f32>,
     /// The `aspect_ratio` style
@@ -248,7 +287,7 @@ impl KeywordLimits {
     #[inline(always)]
     pub fn applies_to(style: &impl CoreStyle) -> bool {
         let (min, max) = (style.min_size(), style.max_size());
-        (is_keyword_axis(min.width, max.width) || is_keyword_axis(min.height, max.height))
+        [min.width, max.width, min.height, max.height].iter().any(|limit| limit.is_sizing_keyword())
             && !style.is_replaced()
             && !style.is_compressible_replaced()
     }
@@ -266,22 +305,29 @@ impl KeywordLimits {
         let padding = style.padding().resolve_or_zero(parent_size.width, &calc);
         let border = style.border().resolve_or_zero(parent_size.width, &calc);
         let padding_border = (padding + border).sum_axes();
+        let percentage_padding =
+            padding.horizontal_axis_sum() - style.padding().resolve_or_zero(None, &calc).horizontal_axis_sum();
         let box_sizing_adjustment =
             if style.box_sizing() == BoxSizing::ContentBox { padding_border } else { Size::ZERO };
         let aspect_ratio = style.aspect_ratio();
+        let margin = style.margin().resolve_or_zero(parent_size.width, &calc).horizontal_axis_sum();
+        let (mut min_style, mut max_style) = (style.min_size(), style.max_size());
+        (min_style.width, max_style.width) =
+            resolve_fit_content_limits((min_style.width, max_style.width), margin, parent_size.width, &calc);
         let resolve = |size: Size<Dimension>| {
             size.maybe_resolve(parent_size, &calc)
                 .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment)
         };
         Some(Self {
-            min_style: style.min_size(),
-            max_style: style.max_size(),
+            min_style,
+            max_style,
             // The ratio is applied to the limited size
             size: style.size().maybe_resolve(parent_size, &calc).maybe_add(box_sizing_adjustment),
             min_size: resolve(style.min_size()),
             max_size: resolve(style.max_size()),
             padding_border,
+            percentage_padding,
             box_sizing_adjustment,
             aspect_ratio,
         })
@@ -299,13 +345,7 @@ impl KeywordLimits {
         stretch_width: Option<f32>,
         mut measure: impl FnMut(AvailableSpace) -> f32,
     ) -> f32 {
-        let mut resolve = |limit: Dimension| match limit.tag() {
-            CompactLength::MIN_CONTENT_TAG => Some(measure(AvailableSpace::MinContent)),
-            CompactLength::MAX_CONTENT_TAG => Some(measure(AvailableSpace::MaxContent)),
-            CompactLength::FIT_CONTENT_KEYWORD_TAG => Some(measure(fit_space)),
-            CompactLength::STRETCH_TAG => stretch_width,
-            _ => None,
-        };
+        let mut resolve = |limit: Dimension| resolve_limit(limit, fit_space, stretch_width, &mut measure);
         // Next to a keyword, there can be a length that the aspect ratio transfers from the other axis
         let min = resolve(self.min_style.width).maybe_max(self.min_size.width).or(self.min_size.width);
         let max = resolve(self.max_style.width).maybe_min(self.max_size.width).or(self.max_size.width);
@@ -388,13 +428,17 @@ impl KeywordLimits {
         let auto_space = inputs.available_space.width;
         let width =
             self.limit_width(known_dimensions.width, auto_space, fit_space, stretch_size.width, |available_width| {
+                // Nested boxes would take exponential time if they were measured in more ways than their caches
+                // hold, so the width of the parent is left out. Only the padding depends on it.
+                let available_width = available_width.maybe_sub(self.percentage_padding);
                 let inputs = LayoutInput {
                     axis: RequestedAxis::Horizontal,
                     known_dimensions: Size { width: None, height: known_dimensions.height },
+                    parent_size: Size { width: None, ..inputs.parent_size },
                     available_space: Size { width: available_width, ..inputs.available_space },
                     ..measure
                 };
-                layout(tree, inputs).size.width
+                layout(tree, inputs).size.width + self.percentage_padding
             });
         inputs.known_dimensions.width = Some(width);
 

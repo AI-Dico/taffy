@@ -1,19 +1,20 @@
 //! Contains GridItem used to represent a single grid item during layout
 use super::{GridTrack, TrackCounts};
-use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+use crate::compute::common::sizing_keyword::{KeywordLimits, SizingKeywordResolution, resolve_sizing_keyword};
 use crate::compute::grid::OriginZeroLine;
 use crate::geometry::AbstractAxis;
 use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
 use crate::style::CalcHandle;
 use crate::style::{AlignItems, AlignSelf, AvailableSpace, Dimension, LengthPercentageAuto, Overflow};
 use crate::style_helpers::*;
+use crate::sys::DefaultCheapStr;
 use crate::tree::{
     LayoutInput, LayoutPartialTree, LayoutPartialTreeExt, NodeId, OofCandidates, RequestedAxis, RequestedBaselines,
     RunMode, SizingMode,
 };
 use crate::util::sys::f32_max;
 use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
-use crate::{AlignItemsKeyword, BoxSizing, GridItemStyle, LengthPercentage};
+use crate::{AlignItemsKeyword, BoxSizing, CoreStyle, GridItemStyle, LengthPercentage};
 use core::ops::Range;
 
 /// The known_dimensions computed for a grid item for a given grid area size
@@ -134,6 +135,42 @@ pub(in super::super) struct GridItem {
     /// Out-of-flow candidates bubbled out of this item's subtree (anchors relative to the
     /// container's border box)
     pub oof_candidates: OofCandidates,
+}
+
+/// The styles that [`KeywordLimits`] reads. A subgrid has none in its subgridded axes.
+impl CoreStyle for GridItem {
+    type CustomIdent = DefaultCheapStr;
+
+    fn is_compressible_replaced(&self) -> bool {
+        self.is_compressible_replaced
+    }
+    fn is_replaced(&self) -> bool {
+        self.is_replaced
+    }
+    fn box_sizing(&self) -> BoxSizing {
+        self.box_sizing
+    }
+    fn size(&self) -> Size<Dimension> {
+        self.size
+    }
+    fn min_size(&self) -> Size<Dimension> {
+        self.min_size
+    }
+    fn max_size(&self) -> Size<Dimension> {
+        self.max_size
+    }
+    fn aspect_ratio(&self) -> Option<f32> {
+        self.aspect_ratio
+    }
+    fn margin(&self) -> Rect<LengthPercentageAuto> {
+        self.margin
+    }
+    fn padding(&self) -> Rect<LengthPercentage> {
+        self.padding
+    }
+    fn border(&self) -> Rect<LengthPercentage> {
+        self.border
+    }
 }
 
 impl GridItem {
@@ -445,7 +482,8 @@ impl GridItem {
         grid_area_size: Size<Option<f32>>,
         margins: Size<f32>,
     ) -> Size<Option<f32>> {
-        let aspect_ratio = self.aspect_ratio;
+        // `limit_inputs` applies the ratio to the limited size
+        let aspect_ratio = self.aspect_ratio.filter(|_| !KeywordLimits::applies_to(self));
         // CSS resolves percentage padding and border against the inline size of the containing
         // block. For a grid item under intrinsic measurement, that inline-size basis is the grid
         // area's width when it is definite.
@@ -545,6 +583,63 @@ impl GridItem {
         let Size { width, height } = Size { width, height }.maybe_clamp(min_size, max_size);
 
         Size { width, height }
+    }
+
+    /// The mode that the item is measured and laid out with. Its baseline is measured without the limits that
+    /// [`limit_inputs`](Self::limit_inputs) applies: they hardly move it, and resolving them for that as well
+    /// would take exponential time for nested grids.
+    pub fn sizing_mode(&self) -> SizingMode {
+        if KeywordLimits::applies_to(self) { SizingMode::KeywordLimited } else { SizingMode::InherentSize }
+    }
+
+    /// Apply the item's minimum and maximum size to `inputs` if any of them is a sizing keyword. The grid area is
+    /// the parent size.
+    pub fn limit_inputs(&self, tree: &mut impl LayoutPartialTree, inputs: &mut LayoutInput) {
+        let area = inputs.parent_size;
+        let Some(limits) = KeywordLimits::new(self, area, |val, basis| tree.calc(val, basis)) else { return };
+        let margins = self.margin.resolve_or_zero(area.width, |val, basis| tree.calc(val, basis)).sum_axes();
+        let stretch_size = area.maybe_sub(margins).maybe_max(Size::ZERO);
+        let fit_space = stretch_size.width.map_or(inputs.available_space.width, AvailableSpace::Definite);
+        limits.apply(tree, inputs, fit_space, stretch_size, |tree, mut inputs| {
+            // Nested grids take exponential time if their items are measured with more variants of the available
+            // space than their caches hold
+            inputs.available_space.height = AvailableSpace::MaxContent;
+            tree.compute_child_layout(self.node, inputs)
+        });
+    }
+
+    /// The size in `axis` of an item for which [`limit_inputs`](Self::limit_inputs) does something. `size` replaces
+    /// the item's own size, and `indefinite` is the space where `available_space` is `None`.
+    pub fn limited_size(
+        &mut self,
+        axis: AbstractAxis,
+        tree: &mut impl LayoutPartialTree,
+        size: Option<f32>,
+        grid_area_size: Size<Option<f32>>,
+        available_space: Size<Option<f32>>,
+        indefinite: AvailableSpace,
+    ) -> f32 {
+        let mut known_dimensions = self.known_dimensions_cached(tree, grid_area_size);
+        known_dimensions.set(axis, size.or(known_dimensions.get(axis)));
+        let available_space = self
+            .available_space_minus_margins(grid_area_size, available_space, tree)
+            .map(|size| size.map_or(indefinite, AvailableSpace::Definite));
+        let mut inputs = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            sizing_mode: SizingMode::KeywordLimited,
+            axis: axis.as_abs_naive().into(),
+            known_dimensions,
+            known_dimensions_are_definite: Size { width: true, height: true },
+            parent_size: grid_area_size,
+            available_space: self.keyword_adjusted_available_space(grid_area_size, available_space, tree),
+            vertical_margins_are_collapsible: Line::FALSE,
+            requested_baselines: RequestedBaselines::NONE,
+        };
+        self.limit_inputs(tree, &mut inputs);
+        match inputs.known_dimensions.get(axis) {
+            Some(size) => size,
+            None => tree.compute_child_layout(self.node, inputs).size.get(axis),
+        }
     }
 
     /// Returns the grid area's size in the specified axis when every spanned track has a definite fixed size.
@@ -664,6 +759,9 @@ impl GridItem {
         grid_area_size: Size<Option<f32>>,
         available_space: Size<Option<f32>>,
     ) -> f32 {
+        if KeywordLimits::applies_to(self) {
+            return self.limited_size(axis, tree, None, grid_area_size, available_space, AvailableSpace::MinContent);
+        }
         let known_dimensions = self.known_dimensions_cached(tree, grid_area_size);
         // If the item's size in the axis being measured is already known then that size is its contribution,
         // and we can avoid calling into the child entirely.
@@ -717,6 +815,9 @@ impl GridItem {
         grid_area_size: Size<Option<f32>>,
         available_space: Size<Option<f32>>,
     ) -> f32 {
+        if KeywordLimits::applies_to(self) {
+            return self.limited_size(axis, tree, None, grid_area_size, available_space, AvailableSpace::MaxContent);
+        }
         let known_dimensions = self.known_dimensions_cached(tree, grid_area_size);
         // If the item's size in the axis being measured is already known then that size is its contribution,
         // and we can avoid calling into the child entirely.
@@ -845,6 +946,10 @@ impl GridItem {
             .maybe_add(box_sizing_adjustment)
             .get(axis)
             .map(|size| {
+                // Limits in the other axis count as well, through the aspect ratio
+                if KeywordLimits::applies_to(self) {
+                    return self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size);
+                }
                 // A definite preferred size is clamped by the minimum and maximum sizes. For a replaced element (but
                 // not a form control), an indefinite percentage maximum size is resolved against zero. The spec also
                 // applies this to form controls (https://drafts.csswg.org/css-sizing-3/#min-content-zero) but no
@@ -867,6 +972,13 @@ impl GridItem {
                 let size = self.size.get(axis);
                 (size.is_sizing_keyword() && !size.is_stretch())
                     .then(|| self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size))
+            })
+            .or_else(|| {
+                // An indefinite `stretch` is not the automatic minimum size
+                let is_keyword = self.min_size.get(axis).is_sizing_keyword() && KeywordLimits::applies_to(self);
+                is_keyword.then(|| {
+                    self.limited_size(axis, tree, Some(0.0), grid_area_size, grid_area_size, AvailableSpace::MinContent)
+                })
             })
             .or_else(|| {
                 self.min_size

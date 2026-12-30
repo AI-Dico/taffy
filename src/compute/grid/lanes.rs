@@ -19,7 +19,7 @@ use crate::compute::common::alignment::child_first_baseline;
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::{ScrollableOverflowContainer, finalize_scrollable_overflow};
 use crate::geometry::{AbsoluteAxis, AbstractAxis, InBothAbsAxis, Line, Point, Rect, Size};
-use crate::style::{AlignSelf, GridLanesDirection, OriginZeroGridPlacement};
+use crate::style::{AlignSelf, Dimension, GridLanesDirection, OriginZeroGridPlacement};
 use crate::sys::{DefaultCheapStr, String};
 use crate::tree::{
     AxisStaticPosition, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTreeExt, NodeId, OofCandidate,
@@ -238,9 +238,10 @@ fn grid_axis_area(grid_axis_tracks: &[GridTrack], start: usize, span: usize, rev
 
 /// Whether the size that an item contributes to a horizontal stacking axis depends on the container's width
 fn inline_size_uses_percentage(item: &GridItem) -> bool {
+    let depends_on_width = |limit: Dimension| limit.is_stretch() || limit.into_raw().uses_percentage();
     item.size.width.into_raw().uses_percentage()
-        || item.min_size.width.into_raw().uses_percentage()
-        || item.max_size.width.into_raw().uses_percentage()
+        || depends_on_width(item.min_size.width)
+        || depends_on_width(item.max_size.width)
         || [item.margin.left, item.margin.right, item.margin.top, item.margin.bottom]
             .iter()
             .any(|margin| margin.into_raw().uses_percentage())
@@ -547,7 +548,7 @@ fn measure_margin_box_baselines(
                 item.node,
                 LayoutInput {
                     run_mode: RunMode::PerformLayout,
-                    sizing_mode: SizingMode::InherentSize,
+                    sizing_mode: item.sizing_mode(),
                     axis: RequestedAxis::Both,
                     known_dimensions: Size::NONE,
                     known_dimensions_are_definite: Size { width: true, height: true },

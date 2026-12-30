@@ -9,6 +9,7 @@ use super::{
     update_item_contributions,
 };
 use crate::compute::common::alignment::{apply_alignment_fallback, compute_alignment_offset};
+use crate::compute::common::sizing_keyword::KeywordLimits;
 use crate::geometry::{AbstractAxis, InBothAbsAxis, Line, Size};
 use crate::style::{
     AlignContent, AvailableSpace, CalcHandle, Contain, GenericGridLineNameComponent, GenericGridTemplate,
@@ -781,6 +782,16 @@ impl<S: CheapCloneStr> Nest<S> {
 
         let mut constants = self.subgrids[index].constants;
         let inset = constants.content_box_inset.sum_axes().get(axis);
+        let NestedSubgrid { parent, item_index, area, .. } = self.subgrids[index];
+        if KeywordLimits::applies_to(&self.grid(top, parent).items[item_index]) {
+            let mut item = self.grid(top, parent).items[item_index].clone();
+            let tree = &mut NestTree { tree, nest: self };
+            let size = item.limited_size(axis, tree, None, area, area, AvailableSpace::MaxContent);
+            let inner_size = f32_max(size - inset, 0.0);
+            constants.outer_node_size.set(axis, Some(size));
+            constants.inner_node_size.set(axis, Some(inner_size));
+            constants.available_grid_space.set(axis, AvailableSpace::Definite(inner_size));
+        }
         let mut grid = core::mem::take(&mut self.subgrids[index].grid);
         self.size_tracks(tree, &mut grid, axis, &constants, constants.inner_node_size);
         let size = constants

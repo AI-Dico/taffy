@@ -21,7 +21,7 @@ use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
 use crate::compute::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution,
 };
-use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+use crate::compute::common::sizing_keyword::{KeywordLimits, SizingKeywordResolution, resolve_sizing_keyword};
 use crate::{AbsoluteAxis, BoxSizing, Direction, LayoutGridContainer};
 
 /// Align the grid tracks within the grid according to the align-content (rows) or
@@ -124,7 +124,15 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
     let contain = style.contain();
     let scrollbar_width = style.scrollbar_width();
     let subgrid_size = subgrid.as_ref().map(|subgrid| subgrid.size());
-    let aspect_ratio = if subgrid.is_some() { None } else { style.aspect_ratio() };
+    // They apply all of the limits, and the ratio to the limited size
+    let keyword_limits = if subgrid.is_some() {
+        None
+    } else {
+        KeywordLimits::new(&style, containing_block_size, |val, basis| tree.calc(val, basis))
+    };
+    let sizing_mode = if keyword_limits.is_some() { SizingMode::KeywordLimited } else { SizingMode::InherentSize };
+    let has_ratio = subgrid.is_none() && style.aspect_ratio().is_some();
+    let aspect_ratio = if subgrid.is_some() || keyword_limits.is_some() { None } else { style.aspect_ratio() };
     let is_replaced = style.is_replaced();
     // Fall back to the container's justify-items/align-items if unset (`None`), and then resolve
     // writing-mode-relative self-start/self-end keywords against the item's own direction.
@@ -179,6 +187,7 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
         .maybe_add(box_sizing_adjustment);
     let (inherent_size, min_size, max_size) = match subgrid_size {
         Some(size) => (size.map(Some), Size::NONE, Size::NONE),
+        None if keyword_limits.is_some() => (inherent_size, Size::NONE, Size::NONE),
         None => (inherent_size, min_size, max_size),
     };
 
@@ -207,7 +216,7 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
                 if normal_as_start.vertical
                     || inherent_size.height.is_some()
                     || size_style.height.is_sizing_keyword()
-                    || aspect_ratio.is_some()
+                    || has_ratio
                     || is_replaced
                 {
                     AlignSelf::START
@@ -263,7 +272,7 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
                 Size::NONE,
                 containing_block_size,
                 Size { width: *available_width, height: *available_height },
-                SizingMode::InherentSize,
+                sizing_mode,
                 Line::FALSE,
             )
             .map(Option::Some),
@@ -293,7 +302,7 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
                             width: available_width,
                             height: AvailableSpace::Definite(grid_area_minus_item_margins_size.height),
                         },
-                        SizingMode::InherentSize,
+                        sizing_mode,
                         AbsoluteAxis::Horizontal,
                         Line::FALSE,
                     )
@@ -345,7 +354,7 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
                                     .unwrap_or(AvailableSpace::Definite(grid_area_minus_item_margins_size.width)),
                                 height: available_height,
                             },
-                            SizingMode::InherentSize,
+                            sizing_mode,
                             AbsoluteAxis::Vertical,
                             Line::FALSE,
                         )
@@ -389,9 +398,9 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
         Size { width, height }
     };
 
-    let inputs = LayoutInput {
+    let mut inputs = LayoutInput {
         run_mode,
-        sizing_mode: SizingMode::InherentSize,
+        sizing_mode,
         axis: RequestedAxis::Both,
         known_dimensions: size,
         known_dimensions_are_definite: Size { width: true, height: height_is_definite },
@@ -400,6 +409,14 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
         vertical_margins_are_collapsible: Line::FALSE,
         requested_baselines,
     };
+    if let Some(limits) = keyword_limits {
+        let margins = grid_area_size - grid_area_minus_item_margins_size;
+        let stretch_size = containing_block_size.maybe_sub(margins).maybe_max(Size::ZERO);
+        let fit_space = inputs.available_space.width;
+        limits
+            .apply(tree, &mut inputs, fit_space, stretch_size, |tree, inputs| tree.compute_child_layout(node, inputs));
+    }
+    let size = inputs.known_dimensions;
     let mut layout_output = match subgrid {
         Some(subgrid) => tree.compute_subgrid_layout(node, inputs, subgrid),
         None => tree.compute_child_layout(node, inputs),

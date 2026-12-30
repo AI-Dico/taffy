@@ -368,7 +368,11 @@ mod baseline {
 
         let lanes = taffy
             .new_with_children(
-                Style { display: Display::GridLanes, grid_template_columns: vec![length(50.0)], ..Default::default() },
+                Style {
+                    display: Display::GridLanes,
+                    grid_template_columns: vec![length(50.0)].into(),
+                    ..Default::default()
+                },
                 &[text],
             )
             .unwrap();
@@ -376,7 +380,7 @@ mod baseline {
             .new_with_children(
                 Style {
                     display: Display::Grid,
-                    grid_template_columns: vec![length(50.0), length(50.0)],
+                    grid_template_columns: vec![length(50.0), length(50.0)].into(),
                     align_items: AlignItems::BASELINE,
                     ..Default::default()
                 },
