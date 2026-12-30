@@ -7,12 +7,18 @@ mod known_size_in_outer_bfc {
 
     /// The height of `child` in a column flex container, which measures it, in a block
     fn heights(child: Style) -> (f32, f32) {
+        limited_heights(child, auto(), 15.0)
+    }
+
+    /// Like `heights`, for a parent with this minimum and preferred height
+    fn limited_heights(child: Style, min_height: Dimension, known_height: f32) -> (f32, f32) {
         let mut taffy: TaffyTree<()> = TaffyTree::new();
         let mut height = |display, flex_direction| {
             let inner = taffy.new_leaf(child.clone()).unwrap();
             let known = Style {
                 display: Display::Block,
-                size: Size { width: auto(), height: length(15.0) },
+                size: Size { width: auto(), height: length(known_height) },
+                min_size: Size { width: auto(), height: min_height },
                 ..Default::default()
             };
             let known = taffy.new_with_children(known, &[inner]).unwrap();
@@ -46,5 +52,22 @@ mod known_size_in_outer_bfc {
         let mut child = Style { display: Display::Block, ..Default::default() };
         child.margin.top = length(-8.0);
         assert_eq!(heights(child), (7.0, 7.0));
+    }
+
+    #[test]
+    fn floats_and_margins_out_of_a_block_as_high_as_its_content() {
+        let size = Size { width: length(10.0), height: length(45.0) };
+        let float = Style { display: Display::Block, float: Float::Left, size, ..Default::default() };
+        assert_eq!(limited_heights(float, Dimension::min_content(), 15.0), (45.0, 45.0));
+
+        let mut empty = Style { display: Display::Block, ..Default::default() };
+        empty.margin.bottom = length(8.0);
+        assert_eq!(limited_heights(empty, Dimension::min_content(), 0.0), (8.0, 8.0));
+
+        let size = Size { width: length(10.0), height: length(45.0) };
+        let mut high = Style { display: Display::Block, size, ..Default::default() };
+        high.margin.top = length(-8.0);
+        high.margin.bottom = length(3.0);
+        assert_eq!(limited_heights(high, Dimension::max_content(), 15.0), (37.0, 37.0));
     }
 }

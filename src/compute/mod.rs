@@ -57,7 +57,7 @@ pub use self::grid::{SubgridContext, compute_grid_layout, compute_subgrid_layout
 pub use self::grid::compute_grid_lanes_layout;
 
 #[cfg(feature = "float_layout")]
-pub use self::block::FloatMark;
+pub use self::block::{FloatMark, SavedFloats};
 #[cfg(feature = "float_layout")]
 pub use self::float::{BfcSlot, ContentSlot, FloatContext, FloatIntrinsicWidthCalculator};
 

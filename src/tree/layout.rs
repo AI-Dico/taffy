@@ -644,6 +644,14 @@ impl OofCandidates {
         }
     }
 
+    /// Keep the first `len` candidates
+    #[inline]
+    pub fn truncate(&mut self, len: usize) {
+        if let Some(candidates) = &mut self.inner {
+            candidates.truncate(len);
+        }
+    }
+
     /// Take the candidates out of this list, leaving it empty
     #[inline]
     pub fn take(&mut self) -> Self {

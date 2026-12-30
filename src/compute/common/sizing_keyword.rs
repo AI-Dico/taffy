@@ -177,7 +177,7 @@ pub(crate) fn resolve_absolute_sizing_keywords(
 }
 
 /// Whether a limit (a `min_size` or `max_size` in one axis) is a keyword for the size of the box's content
-fn is_content_limit(limit: Dimension) -> bool {
+pub(crate) fn is_content_limit(limit: Dimension) -> bool {
     limit.is_sizing_keyword() && !limit.is_stretch()
 }
 
@@ -362,10 +362,39 @@ impl KeywordLimits {
         )
     }
 
-    /// The limits on an automatic height that the box does not apply itself (see [`own_limits`])
-    pub(crate) fn automatic_height_limits(&self, stretch_height: Option<f32>) -> (Option<f32>, Option<f32>) {
-        let (min, max) = self.definite_height_limits(stretch_height);
-        (min, max.filter(|_| !is_content_limit(self.min_style.height)))
+    /// Whether the limits on `height` depend on the content
+    ///
+    /// In the block axis, all of the content keywords are the height that `auto` gives the box, so they need
+    /// no measurement if the height is automatic. That is essential: the box is laid out with the same height
+    /// afterwards, and if floats prevent that from being cached, two layouts per level take exponential time.
+    fn needs_content_height(&self, height: Option<f32>, stretch_height: Option<f32>) -> bool {
+        let (min, max) = (self.min_style.height, self.max_style.height);
+        if height.is_some() {
+            is_content_limit(min) || is_content_limit(max)
+        } else {
+            stretch_height.is_some() && (min.is_stretch() || max.is_stretch()) && !is_content_limit(min)
+        }
+    }
+
+    /// The limited `height`, or `None` if it depends on the content (see [`Self::limit_measured_height`])
+    pub(crate) fn height_without_content(&self, height: Option<f32>, stretch_height: Option<f32>) -> Option<f32> {
+        if self.needs_content_height(height, stretch_height) {
+            return None;
+        }
+        self.limit_height(height, stretch_height, || 0.0).0
+    }
+
+    /// The limited `height` of a box that is `measured_height` high with [`Self::height_without_content`]
+    pub(crate) fn limit_measured_height(
+        &self,
+        height: Option<f32>,
+        measured_height: f32,
+        stretch_height: Option<f32>,
+    ) -> f32 {
+        if !self.needs_content_height(height, stretch_height) {
+            return measured_height;
+        }
+        self.limit_height(height, stretch_height, || measured_height).0.unwrap_or(measured_height)
     }
 
     /// Limit `height`. `measure` returns the height of the content. Returns the result and whether it is definite.
@@ -378,15 +407,7 @@ impl KeywordLimits {
     ) -> (Option<f32>, bool) {
         let (min, max) = (self.min_style.height, self.max_style.height);
         let (min_size, max_size) = self.definite_height_limits(stretch_height);
-        // In the block axis, all of the content keywords are the height that `auto` gives the box, so they need
-        // no measurement if the height is automatic. That is essential: the box is laid out with the same height
-        // afterwards, and if floats prevent that from being cached, two layouts per level take exponential time.
-        let needs_content = if height.is_some() {
-            is_content_limit(min) || is_content_limit(max)
-        } else {
-            stretch_height.is_some() && (min.is_stretch() || max.is_stretch()) && !is_content_limit(min)
-        };
-        if !needs_content {
+        if !self.needs_content_height(height, stretch_height) {
             return (height.maybe_clamp(min_size, max_size).maybe_max(self.padding_border.height), true);
         }
         let content = measure();
@@ -407,6 +428,33 @@ impl KeywordLimits {
     /// width is computed from, and `fit_space` is the space that `fit-content` fits. `stretch_size` is the size
     /// with which the margin box fills the containing block. `layout` lays out the box itself.
     pub fn apply<Tree: ?Sized>(
+        &self,
+        tree: &mut Tree,
+        inputs: &mut LayoutInput,
+        fit_space: AvailableSpace,
+        stretch_size: Size<Option<f32>>,
+        mut layout: impl FnMut(&mut Tree, LayoutInput) -> LayoutOutput,
+    ) {
+        self.apply_width(tree, inputs, fit_space, stretch_size, &mut layout);
+        if inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal {
+            return;
+        }
+        let (height, is_definite) = self.limit_height(inputs.known_dimensions.height, stretch_size.height, || {
+            let inputs = LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                requested_baselines: RequestedBaselines::NONE,
+                axis: RequestedAxis::Vertical,
+                known_dimensions: Size { height: None, ..inputs.known_dimensions },
+                ..*inputs
+            };
+            layout(tree, inputs).size.height
+        });
+        inputs.known_dimensions.height = height;
+        inputs.known_dimensions_are_definite.height &= is_definite;
+    }
+
+    /// Like [`Self::apply`], but set the known height to the one that is still to be limited
+    pub(crate) fn apply_width<Tree: ?Sized>(
         &self,
         tree: &mut Tree,
         inputs: &mut LayoutInput,
@@ -450,15 +498,6 @@ impl KeywordLimits {
         {
             known_dimensions.height = Some((width - adjustment.width) / ratio + adjustment.height);
         }
-        let (height, is_definite) = self.limit_height(known_dimensions.height, stretch_size.height, || {
-            let inputs = LayoutInput {
-                axis: RequestedAxis::Vertical,
-                known_dimensions: Size { width: Some(width), height: None },
-                ..measure
-            };
-            layout(tree, inputs).size.height
-        });
-        inputs.known_dimensions.height = height;
-        inputs.known_dimensions_are_definite.height &= is_definite;
+        inputs.known_dimensions.height = known_dimensions.height;
     }
 }

@@ -273,6 +273,25 @@ pub struct FloatContext {
     // right_float_high_water_mark: usize,
 }
 
+/// See [`FloatContext::save`]
+#[derive(Debug, Clone)]
+pub(crate) struct SavedFloatContext {
+    /// Whether there are any floats
+    has_floats: bool,
+    /// The number of left and right floats
+    float_counts: [usize; 2],
+    /// The index of the first segment that a new float can change
+    first_segment: usize,
+    /// The segments from `first_segment` on
+    segments: Vec<Segment>,
+    /// The other fields of the same name
+    last_placed_floats: [Range<usize>; 2],
+    /// The other field of the same name
+    clear_bottoms: [Option<f32>; 2],
+    /// The other field of the same name
+    float_ceiling: Option<f32>,
+}
+
 impl Default for FloatContext {
     fn default() -> Self {
         Self {
@@ -319,6 +338,39 @@ impl FloatContext {
     /// Returns a slice of placed right floats
     pub fn right_floats(&self) -> &[PlacedFloatedBox] {
         &self.right_floats
+    }
+
+    /// Save what placing floats changes, to take them back with [`Self::restore`]
+    pub(crate) fn save(&self) -> SavedFloatContext {
+        // Later floats are not higher than the last one, so they leave the segments above it alone
+        let [left, right] = self.last_placed_floats.clone();
+        let first_segment = left.start.max(right.start).min(self.segments.len());
+        SavedFloatContext {
+            has_floats: self.has_floats,
+            float_counts: [self.left_floats.len(), self.right_floats.len()],
+            first_segment,
+            segments: self.segments[first_segment..].to_vec(),
+            last_placed_floats: [left, right],
+            clear_bottoms: self.clear_bottoms,
+            float_ceiling: self.float_ceiling,
+        }
+    }
+
+    /// Take back the floats that have been placed since `saved` was saved
+    pub(crate) fn restore(&mut self, saved: SavedFloatContext) {
+        self.has_floats = saved.has_floats;
+        self.left_floats.truncate(saved.float_counts[0]);
+        self.right_floats.truncate(saved.float_counts[1]);
+        self.segments.truncate(saved.first_segment);
+        self.segments.extend(saved.segments);
+        self.last_placed_floats = saved.last_placed_floats;
+        self.clear_bottoms = saved.clear_bottoms;
+        self.float_ceiling = saved.float_ceiling;
+    }
+
+    /// The topmost y position allowed for a new float, if there are floats already
+    pub(crate) fn float_ceiling(&self) -> Option<f32> {
+        self.float_ceiling
     }
 
     /// Divide a segment into two segments so that a new float can be placed and have it's
@@ -379,6 +431,31 @@ impl FloatContext {
             FloatDirection::Right => self.right_floats.push(placed_floated_box),
         }
         pos
+    }
+
+    /// Move the floats that start at or below `y` down by `offset`. Returns `false` if other floats prevent that.
+    pub(crate) fn move_floats_below(&mut self, y: f32, offset: f32) -> bool {
+        let first = self.segments.partition_point(|segment| segment.y.start < y);
+        let (above, below) = self.segments.split_at_mut(first);
+        // No float reaches from above into the space that they are moved in
+        let is_free = |segment: &&mut Segment| {
+            !segment.insets.narrows(FloatInsets::NO_FLOATS) && segment.y.end == y && segment.y.start <= y + offset
+        };
+        let Some(space) = above.last_mut().filter(is_free) else { return false };
+        space.y.end += offset;
+        for segment in below {
+            segment.y.start += offset;
+            segment.y.end += offset;
+        }
+        for floats in [&mut self.left_floats, &mut self.right_floats] {
+            floats.iter_mut().rev().take_while(|placed| placed.y >= y).for_each(|placed| placed.y += offset);
+        }
+        for bottom in self.clear_bottoms.iter_mut().chain([&mut self.float_ceiling]).flatten() {
+            if *bottom >= y {
+                *bottom += offset;
+            }
+        }
+        true
     }
 
     /// Inner implementation of float placement, split into a separate function so that it can early-return

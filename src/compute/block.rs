@@ -23,7 +23,9 @@ use crate::{
 };
 
 #[cfg(feature = "float_layout")]
-use super::float::{BfcSlot, ContentSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator};
+use super::float::{
+    BfcSlot, ContentSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, SavedFloatContext,
+};
 #[cfg(feature = "float_layout")]
 use crate::{Clear, Float, FloatDirection};
 
@@ -74,6 +76,8 @@ impl BlockFormattingContext {
             adjoining_floats: [false, false],
             #[cfg(feature = "float_layout")]
             top_adjoining_floats: None,
+            #[cfg(feature = "float_layout")]
+            top_strut: None,
         }
     }
 }
@@ -87,6 +91,18 @@ pub struct FloatMark {
     left: usize,
     /// The number of right floats
     right: usize,
+}
+
+/// The floats of a Block Formatting Context at some point. See [`BlockContext::save_floats`].
+#[cfg(feature = "float_layout")]
+#[derive(Debug, Clone)]
+pub struct SavedFloats {
+    /// The floats
+    float_context: SavedFloatContext,
+    /// The height that they take up in the block
+    float_content_contribution: f32,
+    /// See [`BlockContext::adjoining_floats`]
+    adjoining_floats: [bool; 2],
 }
 
 /// Context for each individual Block within a Block Formatting Context
@@ -118,6 +134,11 @@ pub struct BlockContext<'bfc> {
     /// `None` if no in-flow content has been committed yet.
     #[cfg(feature = "float_layout")]
     top_adjoining_floats: Option<[bool; 2]>,
+    /// The margins above the block that collapse through its top edge, and the y-offset (like `y_offset`)
+    /// that it would have without them. `y_offset` also counts those of its first children, see
+    /// [`LeadingMargins`]. `None` if clearance or the context itself gives the block its position.
+    #[cfg(feature = "float_layout")]
+    top_strut: Option<(f32, CollapsibleMarginSet)>,
 }
 
 impl BlockContext<'_> {
@@ -137,6 +158,8 @@ impl BlockContext<'_> {
             adjoining_floats: self.adjoining_floats,
             #[cfg(feature = "float_layout")]
             top_adjoining_floats: None,
+            #[cfg(feature = "float_layout")]
+            top_strut: None,
         }
     }
 
@@ -157,6 +180,8 @@ impl BlockContext<'_> {
             adjoining_floats: self.adjoining_floats,
             #[cfg(feature = "float_layout")]
             top_adjoining_floats: self.top_adjoining_floats,
+            #[cfg(feature = "float_layout")]
+            top_strut: self.top_strut,
         }
     }
 
@@ -208,6 +233,8 @@ impl BlockContext<'_> {
         if adjoins_unresolved_strut {
             self.adjoining_floats[direction as usize] = true;
         }
+        // A negative margin does not reach up above the top of the float
+        let floated_box = Size { height: floated_box.height.max(0.0), ..floated_box };
         let mut pos = self.bfc.float_context.place_floated_box(
             id,
             floated_box,
@@ -241,6 +268,28 @@ impl BlockContext<'_> {
             let pos = float_context.placed_position(placed, direction);
             (placed.id, Point { x: pos.x - self.insets.left, y: pos.y - self.y_offset })
         })
+    }
+
+    /// Save the floats placed so far, so that later ones can be taken back
+    pub fn save_floats(&self) -> SavedFloats {
+        SavedFloats {
+            float_context: self.bfc.float_context.save(),
+            float_content_contribution: self.float_content_contribution,
+            adjoining_floats: self.adjoining_floats,
+        }
+    }
+
+    /// Take back the floats that this block has placed since `saved` was saved
+    pub fn restore_floats(&mut self, saved: SavedFloats) {
+        self.bfc.float_context.restore(saved.float_context);
+        self.float_content_contribution = saved.float_content_contribution;
+        self.adjoining_floats = saved.adjoining_floats;
+    }
+
+    /// Whether a float with this `clear` can be placed at `y`, if there is enough room for it
+    pub fn is_float_allowed_at(&self, y: f32, clear: Clear) -> bool {
+        let highest_y = self.bfc.float_context.float_ceiling().map(|ceiling| ceiling - self.y_offset);
+        [highest_y, self.cleared_threshold(clear)].into_iter().flatten().all(|limit| limit <= y + FIT_TOLERANCE)
     }
 
     /// Search a space suitable for laying out non-floated content of the given height into
@@ -290,12 +339,24 @@ impl BlockContext<'_> {
     /// Whether a float that is adjoining the current margin-collapse strut has been placed
     /// on the side(s) relevant to the passed clear property
     pub fn has_adjoining_float(&self, clear: Clear) -> bool {
-        match clear {
-            Clear::Left => self.adjoining_floats[0],
-            Clear::Right => self.adjoining_floats[1],
-            Clear::Both => self.adjoining_floats[0] || self.adjoining_floats[1],
-            Clear::None => false,
+        is_any_side_cleared(self.adjoining_floats, clear)
+    }
+
+    /// The position of the box edge below `margins`, the ones in this block that precede the edge, if they
+    /// and the edge are at the top of this block so that they collapse through it.
+    fn top_strut_position(&self, margins: CollapsibleMarginSet) -> f32 {
+        self.top_strut.map_or(0.0, |(y, above)| y + above.collapse_with_set(margins).resolve() - self.y_offset)
+    }
+
+    /// Move this block down by `offset` along with the floats that adjoin its top edge. Returns `false` if there
+    /// are other floats in the way.
+    fn move_with_adjoining_floats(&mut self, offset: f32) -> bool {
+        let can_move =
+            self.adjoining_floats == [false, false] || self.bfc.float_context.move_floats_below(self.y_offset, offset);
+        if can_move {
+            self.y_offset += offset;
         }
+        can_move
     }
 
     /// Merge adjoining float flags propagated from a child block into this block's flags
@@ -348,7 +409,20 @@ use super::common::alignment::{
 use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
+#[cfg(feature = "float_layout")]
+use super::common::sizing_keyword::is_content_limit;
 use super::common::sizing_keyword::{KeywordLimits, SizingKeywordResolution, own_limits, resolve_sizing_keyword};
+
+/// Whether `clear` applies to one of the `sides` (left, right) that are set
+#[cfg(feature = "float_layout")]
+fn is_any_side_cleared(sides: [bool; 2], clear: Clear) -> bool {
+    match clear {
+        Clear::Left => sides[0],
+        Clear::Right => sides[1],
+        Clear::Both => sides[0] || sides[1],
+        Clear::None => false,
+    }
+}
 
 /// Per-child data that is accumulated and modified over the course of the layout algorithm
 struct BlockItem {
@@ -533,10 +607,6 @@ fn compute_block_layout_inner(
         Size::NONE
     };
 
-    // Whether the known height comes from measuring the content for a sizing keyword
-    let has_measured_height = inputs.sizing_mode == SizingMode::KeywordLimited
-        && (style.min_size().height.is_sizing_keyword() || style.max_size().height.is_sizing_keyword());
-
     drop(style);
 
     // If both min and max in a given axis are set and max <= min then this determines the size in that axis
@@ -551,8 +621,7 @@ fn compute_block_layout_inner(
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
     // is ComputeSize (and thus the container's size is all that we're interested in). The height of the formatting
     // context around it also depends on its floats and on the margins that collapse through its top edge.
-    // Measuring it again for them if that has been done for a keyword would take exponential time.
-    let is_in_outer_bfc = block_ctx.is_some() && !establishes_new_bfc && !has_measured_height;
+    let is_in_outer_bfc = block_ctx.is_some() && !establishes_new_bfc;
     if run_mode == RunMode::ComputeSize {
         if let Size { width: Some(width), height: Some(height) } = styled_based_known_dimensions {
             if inputs.requested_baselines.is_empty() && !is_in_outer_bfc {
@@ -720,9 +789,6 @@ fn compute_inner(
     let text_align = style.text_align();
     let align_content = style.align_content();
     let justify_items = style.justify_items();
-    // See `compute_block_layout_inner`
-    let has_measured_height = inputs.sizing_mode == SizingMode::KeywordLimited
-        && (style.min_size().height.is_sizing_keyword() || style.max_size().height.is_sizing_keyword());
     drop(style);
 
     // 1. Generate items
@@ -738,7 +804,7 @@ fn compute_inner(
 
     // Short-circuit if computing size and both dimensions known (unless baselines were requested or the
     // children affect the formatting context around it, which requires laying out the children)
-    let is_in_outer_bfc = !block_ctx.is_bfc_root() && !establishes_new_bfc && !has_measured_height;
+    let is_in_outer_bfc = !block_ctx.is_bfc_root() && !establishes_new_bfc;
     if let (RunMode::ComputeSize, Some(container_outer_height)) = (run_mode, known_dimensions.height) {
         if requested_baselines.is_empty() && !is_in_outer_bfc {
             return LayoutOutput::from_outer_size(Size {
@@ -1075,7 +1141,6 @@ fn generate_item_list(
             #[cfg(not(feature = "float_layout"))]
             let is_not_floated = true;
 
-            let is_block = child_style.is_block();
             let is_table = child_style.is_table();
             let is_compressible_replaced = child_style.is_compressible_replaced();
             let min_content_width_cap = if is_compressible_replaced {
@@ -1086,7 +1151,6 @@ fn generate_item_list(
             } else {
                 None
             };
-            let is_scroll_container = overflow.x.is_scroll_container() || overflow.y.is_scroll_container();
             let contain = child_style.contain();
 
             let has_keyword_limits = !is_table && KeywordLimits::applies_to(&child_style);
@@ -1097,14 +1161,7 @@ fn generate_item_list(
                 size.height = None;
             }
 
-            let is_in_same_bfc: bool = is_block
-                && !is_table
-                && !child_style.is_replaced()
-                && !position.is_out_of_flow()
-                && is_not_floated
-                && !is_scroll_container
-                && !contain.establishes_independent_formatting_context()
-                && child_style.align_content().keyword == AlignContentKeyword::Normal;
+            let is_in_same_bfc = !position.is_out_of_flow() && is_not_floated && is_in_same_bfc(&child_style);
 
             BlockItem {
                 node_id: child_node_id,
@@ -1154,6 +1211,19 @@ fn generate_item_list(
             }
         })
         .collect()
+}
+
+/// Whether an in-flow child of a block container takes part in the block formatting context of that
+#[inline]
+fn is_in_same_bfc(child_style: &impl BlockItemStyle) -> bool {
+    let overflow = child_style.overflow();
+    child_style.is_block()
+        && !child_style.is_table()
+        && !child_style.is_replaced()
+        && !overflow.x.is_scroll_container()
+        && !overflow.y.is_scroll_container()
+        && !child_style.contain().establishes_independent_formatting_context()
+        && child_style.align_content().keyword == AlignContentKeyword::Normal
 }
 
 /// Resolve the `stretch` sizing keyword for an item's height style. In the block axis the
@@ -1401,6 +1471,113 @@ fn block_item_known_dimensions(
     }
 }
 
+/// The margins that move the top edge of a block, looked up in its styles before it is laid out
+#[cfg(feature = "float_layout")]
+struct LeadingMargins<'a, 'bfc> {
+    /// The context of the container of the block
+    block_ctx: &'a BlockContext<'bfc>,
+    /// The position within `block_ctx` that the margins start from
+    y: f32,
+    /// The margins so far
+    margins: CollapsibleMarginSet,
+    /// Whether there are floats between these margins (left, right)
+    adjoining_floats: [bool; 2],
+    /// The box that the margins end at because it gets clearance
+    cleared_box: Option<NodeId>,
+}
+
+#[cfg(feature = "float_layout")]
+impl LeadingMargins<'_, '_> {
+    /// Add the top margin of a block-level box that follows the margins so far, and the margins of its first
+    /// children if they collapse with it. `parent_size` is that of its containing block. Returns the bottom
+    /// margin of the box if margins collapse through it.
+    ///
+    /// Floats are placed where the block around them is, but the margins of blocks that follow a float can still
+    /// move that. So the margins have to be known before the floats are placed. If they turn out to be different
+    /// then only what depends on the floats is misplaced.
+    fn add_box(
+        &mut self,
+        tree: &impl LayoutBlockContainer,
+        node_id: NodeId,
+        parent_size: Size<Option<f32>>,
+    ) -> Option<f32> {
+        let style = tree.get_block_child_style(node_id);
+        if style.position().is_out_of_flow() || style.box_generation_mode() == BoxGenerationMode::None {
+            return Some(0.0);
+        }
+        if let Some(direction) = style.float().float_direction() {
+            self.adjoining_floats[direction as usize] = true;
+            return Some(0.0);
+        }
+
+        let margins_above = self.margins;
+        let margin = style.margin().resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis));
+        if !is_in_same_bfc(&style) {
+            // It may have to go below a float, which then separates its margin from those above
+            if self.adjoining_floats == [false, false] {
+                self.margins = margins_above.collapse_with_margin(margin.top);
+            }
+            return None;
+        }
+
+        // Clearance separates the margins of the box from those above
+        let clear = style.clear();
+        if is_any_side_cleared(self.adjoining_floats, clear) {
+            self.cleared_box = Some(node_id);
+            return None;
+        }
+        self.margins = margins_above.collapse_with_margin(margin.top);
+        let collapses_through = self.add_content(tree, node_id, &style, parent_size, margin);
+        let is_above = |threshold| self.y + self.margins.resolve() < threshold;
+        if self.block_ctx.cleared_threshold(clear).is_some_and(is_above) {
+            self.margins = margins_above;
+            self.cleared_box = Some(node_id);
+            return None;
+        }
+        collapses_through.then_some(margin.bottom)
+    }
+
+    /// Add the margins of the first children of a box. Returns whether margins collapse through the box.
+    fn add_content(
+        &mut self,
+        tree: &impl LayoutBlockContainer,
+        node_id: NodeId,
+        style: &impl BlockItemStyle,
+        parent_size: Size<Option<f32>>,
+        margin: Rect<f32>,
+    ) -> bool {
+        let calc = |val, basis| tree.calc(val, basis);
+        let padding_border = style.padding().resolve_or_zero(parent_size.width, calc)
+            + style.border().resolve_or_zero(parent_size.width, calc);
+        if padding_border.top != 0.0 {
+            return false;
+        }
+        let padding_border_size = padding_border.sum_axes();
+        let adjustment = if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
+        let size = style.size().maybe_resolve(parent_size, calc).maybe_add(adjustment);
+        let min_size = style.min_size().maybe_resolve(parent_size, calc).maybe_add(adjustment);
+        let max_size = style.max_size().maybe_resolve(parent_size, calc).maybe_add(adjustment);
+        let width = size.width.or(parent_size.width.maybe_sub(margin.horizontal_axis_sum()));
+        let inner_size = Size { width: width.maybe_clamp(min_size.width, max_size.width), height: size.height }
+            .maybe_sub(padding_border_size);
+        let content_collapses = match tree.margins_collapse_through_own_content(node_id) {
+            Some(collapses) => collapses,
+            None => tree.child_ids(node_id).all(|child| {
+                let bottom_margin = self.add_box(tree, child, inner_size);
+                self.margins = self.margins.collapse_with_margin(bottom_margin.unwrap_or(0.0));
+                bottom_margin.is_some()
+            }),
+        };
+        // The height of the content is zero where margins collapse through it
+        let height = size.height.filter(|_| !is_content_limit(style.max_size().height)).unwrap_or(0.0);
+        let height = height.maybe_clamp(min_size.height, max_size.height);
+        let has_height = height > 0.0
+            || style.aspect_ratio().is_some()
+            || (style.size().height.is_stretch() && parent_size.height.is_some());
+        content_collapses && padding_border.bottom == 0.0 && !has_height
+    }
+}
+
 /// Compute each child's final size and position
 #[inline]
 #[allow(clippy::too_many_arguments)]
@@ -1480,8 +1657,8 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
     let last_in_flow_index = items.iter().rposition(is_in_flow);
     // The last baseline is that of the last in-flow child that has one. Only the last in-flow child
     // is asked for it; if it has none, earlier children are re-measured (in reverse) with the
-    // request until one is found. These are their inputs and top edges.
-    let mut last_baseline_candidates: Vec<(NodeId, LayoutInput, f32)> = Vec::new();
+    // request until one is found. These are their indices, inputs, and positions and insets in this block.
+    let mut last_baseline_candidates: Vec<(usize, LayoutInput, f32, FloatInsets)> = Vec::new();
     // Whether the active margin set contains the margins of a self-collapsing element with
     // clearance. Such margins collapse with the margins of following siblings but the resulting
     // margin does not collapse with the bottom margin of the parent block.
@@ -1677,12 +1854,11 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 item_non_auto_margin,
                 children_margins_adjoin_own_edges,
             );
-            // An automatic height is limited in the output of a measurement. Measuring the item before as well
-            // would take exponential time where floats prevent that from being cached.
-            let limits_measured_height = item.has_keyword_limits
-                && item.is_in_same_bfc
-                && run_mode == RunMode::ComputeSize
-                && item.size.height.is_none();
+            // In a measurement the height is limited in the output. Measuring the item before as well would take
+            // exponential time where floats prevent that from being cached, and that would leave out the floats
+            // and margins that reach out of the item.
+            let limits_measured_height =
+                item.has_keyword_limits && item.is_in_same_bfc && run_mode == RunMode::ComputeSize;
             // A block container's first baseline is that of its first in-flow child that has one,
             // so children are asked for it until one is found
             let child_requested_baselines = RequestedBaselines::new(
@@ -1715,13 +1891,17 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     requested_baselines: child_requested_baselines,
                 };
                 if let Some(limits) = keyword_limits(tree, item, parent_size) {
-                    let stretch_height = if limits_measured_height { None } else { stretch_height };
                     let stretch_size = Size { width: Some(stretch_width), height: stretch_height };
                     let fit_space = AvailableSpace::Definite(stretch_width);
-                    limits.apply(tree, &mut inputs, fit_space, stretch_size, |tree, inputs| {
+                    let measure = |tree: &mut Tree, inputs: LayoutInput| {
                         let insets = insets_of(inputs.known_dimensions.width.unwrap_or(0.0));
                         measure_limited_item(tree, item, inputs, block_ctx, y, insets)
-                    });
+                    };
+                    if limits_measured_height {
+                        limits.apply_width(tree, &mut inputs, fit_space, stretch_size, measure);
+                    } else {
+                        limits.apply(tree, &mut inputs, fit_space, stretch_size, measure);
+                    }
                 }
                 inputs
             };
@@ -1732,7 +1912,8 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             #[cfg(feature = "float_layout")]
             let mut item_pushed_below_float = false;
 
-            let (stretch_width, float_avoiding_position, float_avoiding_width) = if item.is_in_same_bfc {
+            #[cfg_attr(not(feature = "float_layout"), allow(unused_mut))]
+            let (stretch_width, mut float_avoiding_position, float_avoiding_width) = if item.is_in_same_bfc {
                 let stretch_width = (container_inner_width - item_non_auto_x_margin_sum).max(0.0);
                 let position = Point { x: 0.0, y: 0.0 };
                 let width = 0.0;
@@ -1897,13 +2078,52 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             let clear_pos = clear_threshold.unwrap_or(f32::NEG_INFINITY);
             #[cfg(not(feature = "float_layout"))]
             let clear_pos = f32::NEG_INFINITY;
+            // Whether margins above the child collapse through the top edge of this block
+            let margins_leave_top = is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start;
 
-            // The child's position is estimated from its top margin collapsed with the preceding margins (the
-            // child's own collapsed-through margins are not yet known).
+            // Floats within the child are placed relative to its final position, so the margins that collapse with
+            // its top margin are looked up. Where they leave this block, its own position already counts them.
+            #[cfg(feature = "float_layout")]
+            let forced_clearance = block_ctx.has_adjoining_float(item.clear);
+            #[cfg(feature = "float_layout")]
+            let (estimated_y, child_top_strut) = {
+                let strut = if margins_leave_top {
+                    block_ctx
+                        .top_strut
+                        .map(|(y, margins)| (y, margins.collapse_with_set(active_collapsible_margin_set)))
+                } else {
+                    Some((committed_y_offset + block_ctx.y_offset, active_collapsible_margin_set))
+                };
+                let mut position = committed_y_offset;
+                let mut is_cleared = forced_clearance || position < clear_pos;
+                if let Some((y, margins)) =
+                    strut.filter(|_| item.is_in_same_bfc && (!margins_leave_top || clear_threshold.is_some()))
+                {
+                    let y = y - block_ctx.y_offset;
+                    let adjoining_floats = block_ctx.adjoining_floats;
+                    let mut leading = LeadingMargins { block_ctx, y, margins, adjoining_floats, cleared_box: None };
+                    leading.add_box(tree, item.node_id, parent_size);
+                    is_cleared = leading.cleared_box == Some(item.node_id);
+                    if !margins_leave_top {
+                        position += leading.margins.resolve();
+                    }
+                }
+                if is_cleared {
+                    (clear_pos, None)
+                } else {
+                    let own_margin = item_non_auto_margin.top;
+                    (position, strut.map(|(y, margins)| (y, margins.collapse_with_margin(own_margin))))
+                }
+            };
+            #[cfg(not(feature = "float_layout"))]
             let estimated_y = committed_y_offset
                 + active_collapsible_margin_set.collapse_with_margin(item_non_auto_margin.top).resolve();
-            let estimated_y = estimated_y.max(clear_pos);
-            let inputs = item_inputs(tree, RequestedAxis::Both, stretch_width, block_ctx, estimated_y);
+            let mut inputs = item_inputs(tree, RequestedAxis::Both, stretch_width, block_ctx, estimated_y);
+            let limits = keyword_limits(tree, item, parent_size).filter(|_| limits_measured_height);
+            let preferred_height = inputs.known_dimensions.height;
+            if let Some(limits) = limits {
+                inputs.known_dimensions.height = limits.height_without_content(preferred_height, stretch_height);
+            }
 
             // The height consumed by floats within a same-BFC child, relative to the child's
             // border-top. Added to the parent's contribution once the child's position is known.
@@ -1916,32 +2136,43 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 let width = inputs.known_dimensions.width.unwrap_or(stretch_width).max(item.padding_border_sum.width);
 
                 let mut child_block_ctx = block_ctx.sub_context(estimated_y, insets_of(width));
+                #[cfg(feature = "float_layout")]
+                {
+                    child_block_ctx.top_strut = child_top_strut;
+                    if child_top_strut.is_none() {
+                        // Clearance has separated it from the floats
+                        child_block_ctx.adjoining_floats = [false, false];
+                    }
+                }
                 let output = tree.compute_block_child_layout(item.node_id, inputs, Some(&mut child_block_ctx));
 
                 // Extract float contribution from child block context
                 #[cfg(feature = "float_layout")]
                 {
                     child_float_contribution = child_block_ctx.floated_content_height_contribution();
+                    let child_y_offset = child_block_ctx.y_offset;
                     let child_top_adjoining_floats = child_block_ctx.top_adjoining_floats();
                     // Floats placed while the position of the child's top margin strut was unresolved
-                    // also adjoin this block's current strut
-                    block_ctx.merge_adjoining_floats(child_top_adjoining_floats);
+                    // also adjoin this block's current strut, unless this block settles the position
+                    if margins_leave_top {
+                        block_ctx.merge_adjoining_floats(child_top_adjoining_floats);
+                        if child_top_strut.is_some() {
+                            block_ctx.y_offset = child_y_offset;
+                        }
+                    }
                 }
 
                 output
             } else {
                 tree.compute_child_layout(item.node_id, inputs)
             };
-            if limits_measured_height {
-                if let Some(limits) = keyword_limits(tree, item, parent_size) {
-                    let (min, max) = limits.automatic_height_limits(stretch_height);
-                    let height = item_layout.size.height.maybe_clamp(min, max).max(item.padding_border_sum.height);
-                    if height != item_layout.size.height {
-                        // The margin of the last child stays inside
-                        item_layout.size.height = height;
-                        item_layout.bottom_margin = CollapsibleMarginSet::ZERO;
-                        item_layout.margins_can_collapse_through = false;
-                    }
+            if let Some(limits) = limits {
+                let height = limits.limit_measured_height(preferred_height, item_layout.size.height, stretch_height);
+                if height != item_layout.size.height {
+                    // The margin of the last child stays inside
+                    item_layout.size.height = height;
+                    item_layout.bottom_margin = CollapsibleMarginSet::ZERO;
+                    item_layout.margins_can_collapse_through = false;
                 }
             }
             item.oof_candidates = item_layout.oof_candidates.take();
@@ -1990,27 +2221,37 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     // when those margins collapse with the container's own top margin (and are thus applied
                     // outside the container): in that case they still move the container (and hence the item)
                     // relative to the floats.
-                    let hypothetical_y =
-                        committed_y_offset + active_collapsible_margin_set.collapse_with_set(top_margin_set).resolve();
+                    let margins = active_collapsible_margin_set.collapse_with_set(top_margin_set);
+                    let hypothetical_y = if margins_leave_top {
+                        block_ctx.top_strut_position(margins)
+                    } else {
+                        committed_y_offset + margins.resolve()
+                    };
                     // Clearance is forced (regardless of the hypothetical position) if a relevant float is
                     // adjoining the margin-collapse strut that the item's top margin would collapse into:
                     // if the margins were allowed to collapse they would pull the float down with the item,
                     // so clearance is inserted to separate the two, placing the item just below the float.
-                    let forced_clearance = block_ctx.has_adjoining_float(item.clear);
                     if forced_clearance || hypothetical_y < threshold {
                         has_clearance = true;
-                        // Clearance stops the item's top margin collapsing with preceding margins. If those
-                        // preceding margins collapse with the container's own top margin they are applied
-                        // outside the container (moving it down), so the item's cleared position within the
-                        // container must be reduced by that amount to keep its absolute position correct.
-                        let escaped_margin =
-                            if is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start {
-                                active_collapsible_margin_set.resolve()
-                            } else {
-                                0.0
-                            };
-                        y_margin_offset = threshold - committed_y_offset - escaped_margin;
+                        // Clearance stops the item's top margin collapsing with preceding margins
+                        y_margin_offset = threshold - committed_y_offset;
                     }
+                }
+            }
+
+            // The top margin of the first item with content settles the position of this block
+            #[cfg(feature = "float_layout")]
+            if margins_leave_top && (has_clearance || !item_layout.margins_can_collapse_through) {
+                let is_separated = has_clearance || item_pushed_below_float;
+                let margins = if is_separated {
+                    active_collapsible_margin_set
+                } else {
+                    active_collapsible_margin_set.collapse_with_set(top_margin_set)
+                };
+                let correction = block_ctx.top_strut_position(margins);
+                if correction != 0.0 && block_ctx.move_with_adjoining_floats(correction) && is_separated {
+                    y_margin_offset -= correction;
+                    float_avoiding_position.y -= correction;
                 }
             }
 
@@ -2153,7 +2394,8 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             if item.baselines.last().is_some() {
                 last_baseline = item.baselines.last();
             } else if requested_baselines.last() {
-                last_baseline_candidates.push((item.node_id, inputs, location.y - inset_offset.y));
+                let insets = insets_of(final_size.width);
+                last_baseline_candidates.push((index, inputs, location.y - inset_offset.y, insets));
             }
 
             // Used auto margins include float-avoidance offsets, unlike the alignment margins above.
@@ -2266,7 +2508,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
         if active_margin_set_has_clearance { CollapsibleMarginSet::ZERO } else { active_collapsible_margin_set };
     let bottom_y_margin_offset = if active_margin_set_has_clearance {
         active_collapsible_margin_set.resolve()
-    } else if own_margins_collapse_with_children.end
+    } else if children_margins_adjoin_own_edges.end
         || (is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start)
     {
         0.0
@@ -2278,12 +2520,21 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
     let content_height = f32_max(0.0, committed_y_offset);
 
     if last_baseline.is_none() {
-        for (node_id, inputs, top) in last_baseline_candidates.into_iter().rev() {
+        for (index, inputs, top, insets) in last_baseline_candidates.into_iter().rev() {
             // A measurement suffices for the baseline and, unlike a second full layout, does not
             // evict the child's final layout cache entry
             let inputs =
                 LayoutInput { run_mode: RunMode::ComputeSize, requested_baselines: RequestedBaselines::LAST, ..inputs };
-            if let Some(baseline) = tree.compute_child_layout(node_id, inputs).baselines.last() {
+            // Not in `block_ctx`, which already has its floats. But an item without a context would keep the
+            // margins of its content inside, and be cached like that.
+            let mut bfc = BlockFormattingContext::new();
+            let mut root_ctx = bfc.root_block_context();
+            #[cfg(feature = "float_layout")]
+            root_ctx.set_width(container_outer_width);
+            let mut child_ctx = root_ctx.sub_context(top, insets);
+            let item = &items[index];
+            let child_ctx = item.is_in_same_bfc.then_some(&mut child_ctx);
+            if let Some(baseline) = tree.compute_block_child_layout(item.node_id, inputs, child_ctx).baselines.last() {
                 last_baseline = Some(top + baseline);
                 break;
             }

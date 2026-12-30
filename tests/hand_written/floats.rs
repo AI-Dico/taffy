@@ -516,3 +516,97 @@ mod cache {
         assert_eq!([count(beside), count(below)], [counts[0] + 1, counts[1]]);
     }
 }
+
+/// Floats are placed before the margins of the blocks that follow them, which can still move the block around both
+mod leading_margins {
+    use super::*;
+
+    fn block(margin_top: f32, height: Dimension) -> Style {
+        let mut style = Style { display: Display::Block, ..Default::default() };
+        style.margin.top = length(margin_top);
+        style.size.height = height;
+        style
+    }
+
+    /// The y of a float after a block that holds another float and the `children` of the block
+    fn next_float_y(children: &[Style]) -> f32 {
+        let mut taffy = new_test_tree();
+        let mut nodes = vec![taffy.new_leaf(float_block(60.0, 70.0, Float::Left)).unwrap()];
+        nodes.extend(children.iter().map(|style| taffy.new_leaf(style.clone()).unwrap()));
+        let first = taffy.new_with_children(block(5.0, auto()), &nodes).unwrap();
+        let next = taffy.new_leaf(float_block(150.0, 10.0, Float::Left)).unwrap();
+        let root = taffy.new_with_children(root_style(200.0), &[first, next]).unwrap();
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        taffy.layout(next).unwrap().location.y
+    }
+
+    #[test]
+    fn floats_move_with_the_block() {
+        assert_eq!(next_float_y(&[]), 75.0);
+        assert_eq!(next_float_y(&[block(20.0, length(5.0))]), 90.0);
+        // Margins collapse through the first one
+        assert_eq!(next_float_y(&[block(20.0, auto()), block(30.0, length(5.0))]), 100.0);
+        assert_eq!(next_float_y(&[block(20.0, length(5.0)), block(30.0, length(5.0))]), 90.0);
+        // The margin of the second one collapses with the bottom margin of the first one
+        let mut empty = block(-10.0, auto());
+        empty.margin.bottom = length(25.0);
+        assert_eq!(next_float_y(&[empty, block(0.0, length(5.0))]), 85.0);
+    }
+
+    #[test]
+    fn floats_move_with_a_formatting_context() {
+        let flow_root = Style { display: Display::FlowRoot, ..block(20.0, length(5.0)) };
+        assert_eq!(next_float_y(&[flow_root.clone()]), 90.0);
+        // It does not fit beside the float, so its margin does not count
+        let mut wide = flow_root;
+        wide.size.width = length(150.0);
+        assert_eq!(next_float_y(&[wide]), 80.0);
+    }
+}
+
+/// Taking floats back leaves the context as if they had not been placed
+#[test]
+fn restored_floats_are_like_never_placed() {
+    use taffy::compute::{BlockContext, BlockFormattingContext};
+    use taffy::style::FloatDirection;
+
+    // Small pseudo-random numbers
+    fn next(seed: &mut u32, limit: u32) -> u32 {
+        *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (*seed >> 16) % limit
+    }
+    fn place(floats: &mut BlockContext<'_>, seed: &mut u32, y: f32) -> Point<f32> {
+        let size = Size { width: next(seed, 9) as f32 * 10.0, height: next(seed, 7) as f32 * 5.0 };
+        let direction = if next(seed, 2) == 0 { FloatDirection::Left } else { FloatDirection::Right };
+        let clear = [Clear::None, Clear::None, Clear::None, Clear::Left, Clear::Both][next(seed, 5) as usize];
+        floats.place_floated_box(1, size, y, direction, clear, false)
+    }
+
+    for round in 0..500 {
+        let (mut expected, mut actual) = (BlockFormattingContext::new(), BlockFormattingContext::new());
+        let (mut expected, mut actual) = (expected.root_block_context(), actual.root_block_context());
+        expected.set_width(100.0);
+        actual.set_width(100.0);
+        let mut seed = round;
+        let mut y = 0.0;
+        for _ in 0..12 {
+            y += next(&mut seed, 4) as f32 * 4.0;
+            if next(&mut seed, 3) == 0 {
+                let saved = actual.save_floats();
+                for _ in 0..next(&mut seed, 5) {
+                    let more_y = y + next(&mut seed, 4) as f32;
+                    place(&mut actual, &mut seed, more_y);
+                }
+                actual.restore_floats(saved);
+            }
+            let mut same_seed = seed;
+            assert_eq!(place(&mut expected, &mut seed, y), place(&mut actual, &mut same_seed, y), "round {round}");
+            let slots = [&expected, &actual].map(|floats| {
+                let slot = floats.find_content_slot(y, 10.0, Clear::None, None);
+                let bottoms = [Clear::Left, Clear::Right].map(|clear| floats.cleared_threshold(clear));
+                (slot.x, slot.y, slot.width, slot.height, bottoms, floats.floated_content_height_contribution())
+            });
+            assert_eq!(slots[0], slots[1], "round {round}");
+        }
+    }
+}

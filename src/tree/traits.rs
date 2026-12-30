@@ -434,6 +434,17 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
         let _ = block_ctx;
         self.compute_child_layout(node_id, inputs)
     }
+
+    /// Whether margins can collapse through the content of a block-level box, if that is not its children
+    /// laid out as blocks but for example lines. Margins do not collapse through a box with a line.
+    ///
+    /// `None` means that the box holds nothing but its children, and that the styles of all its descendants are
+    /// available. Block layout then looks up which margins move the box before it places the floats in it.
+    #[cfg(feature = "float_layout")]
+    fn margins_collapse_through_own_content(&self, node_id: NodeId) -> Option<bool> {
+        let _ = node_id;
+        Some(false)
+    }
 }
 
 // --- PRIVATE TRAITS

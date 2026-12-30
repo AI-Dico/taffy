@@ -547,6 +547,13 @@ where
     ) -> LayoutOutput {
         self.compute_child_layout(node_id, inputs, block_ctx)
     }
+
+    #[cfg(feature = "float_layout")]
+    #[inline(always)]
+    fn margins_collapse_through_own_content(&self, node_id: NodeId) -> Option<bool> {
+        let is_measured = self.taffy.nodes[node_id.into()].has_context && self.taffy.child_count(node_id) == 0;
+        is_measured.then_some(false)
+    }
 }
 
 #[cfg(feature = "flexbox")]
