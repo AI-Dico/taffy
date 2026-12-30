@@ -56,6 +56,8 @@ struct FlexItem {
     ignores_parent_size: bool,
     /// The height of the content, if a sizing keyword in the item's `min_size` or `max_size` has needed it
     content_height: Option<f32>,
+    /// The cross size that stretching gives the item before its limits apply
+    stretched_cross_size: Option<f32>,
     /// The aspect ratio of this item
     aspect_ratio: Option<f32>,
     /// The cross-alignment of this item
@@ -909,6 +911,7 @@ fn generate_anonymous_flex_items(
                         .iter()
                         .any(|side| side.into_raw().uses_percentage()),
                 content_height: None,
+                stretched_cross_size: None,
                 aspect_ratio,
 
                 relative_inset: if child_style.position() == Position::Relative {
@@ -1596,8 +1599,10 @@ fn item_known_dimension_definiteness(constants: &AlgoConstants, item: &FlexItem)
         let is_stretched = !has_cross_auto_margins
             && (cross_size.is_stretch() || (item.align_self == AlignSelf::STRETCH && cross_size.is_auto()));
         // Percentages do not resolve against a height that comes from the content
+        let height = item.target_size.height;
+        let own_height = if is_stretched { item.stretched_cross_size } else { item.size.cross(dir) };
         (is_stretched || item.size.cross(dir).is_some())
-            && item.content_height.is_none_or(|height| height != item.target_size.height)
+            && item.content_height.is_none_or(|content| height != content || own_height == Some(height))
     } else {
         constants.has_definite_main_size || item.flex_basis_is_definite
     };
@@ -2501,7 +2506,9 @@ fn determine_used_cross_size(
                         .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
                         .maybe_add(box_sizing_adjustment);
 
-                    (line_cross_size - child.margin.cross_axis_sum(constants.dir)).max(0.0).maybe_clamp(
+                    let stretched_size = (line_cross_size - child.margin.cross_axis_sum(constants.dir)).max(0.0);
+                    child.stretched_cross_size = Some(stretched_size);
+                    stretched_size.maybe_clamp(
                         child.min_size.cross(constants.dir),
                         max_size_ignoring_aspect_ratio.or(child.max_size).cross(constants.dir),
                     )

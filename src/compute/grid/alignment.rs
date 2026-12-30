@@ -341,6 +341,10 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
         if let Some(Some(resolution)) = keyword_height {
             return Some(match resolution {
                 SizingKeywordResolution::Exact(height) => height,
+                // The content is measured with the limited width: its height is what an automatic height gives
+                SizingKeywordResolution::Measure(_) if keyword_limits.is_some() && !position.is_out_of_flow() => {
+                    return None;
+                }
                 SizingKeywordResolution::Measure(available_height) => {
                     height_is_definite = false;
                     keyword_measured_size.height.unwrap_or_else(|| {

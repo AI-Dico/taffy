@@ -506,7 +506,7 @@ pub(super) fn resolve_item_baselines(
                     run_mode: RunMode::ComputeSize,
                     sizing_mode: item.sizing_mode(),
                     axis: RequestedAxis::Both,
-                    known_dimensions: Size::NONE,
+                    known_dimensions: item.baseline_known_dimensions(tree, inner_node_size),
                     known_dimensions_are_definite: Size { width: true, height: true },
                     parent_size: inner_node_size,
                     available_space: Size::MIN_CONTENT,

@@ -292,6 +292,17 @@ pub(crate) struct SavedFloatContext {
     float_ceiling: Option<f32>,
 }
 
+/// The floats at some point, for [`FloatContext::move_floats_since`]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FloatsAbove {
+    /// The number of left and right floats
+    counts: [usize; 2],
+    /// The other field of the same name
+    clear_bottoms: [Option<f32>; 2],
+    /// The other field of the same name
+    float_ceiling: Option<f32>,
+}
+
 impl Default for FloatContext {
     fn default() -> Self {
         Self {
@@ -433,29 +444,122 @@ impl FloatContext {
         pos
     }
 
-    /// Move the floats that start at or below `y` down by `offset`. Returns `false` if other floats prevent that.
-    pub(crate) fn move_floats_below(&mut self, y: f32, offset: f32) -> bool {
+    /// The floats placed so far
+    pub(crate) fn floats_above(&self) -> FloatsAbove {
+        FloatsAbove {
+            counts: [self.left_floats.len(), self.right_floats.len()],
+            clear_bottoms: self.clear_bottoms,
+            float_ceiling: self.float_ceiling,
+        }
+    }
+
+    /// Move the floats that have been placed since `above` down by `offset`. They all start at or below `y`.
+    /// Returns `false` if the other floats prevent that.
+    pub(crate) fn move_floats_since(&mut self, above: &FloatsAbove, y: f32, offset: f32) -> bool {
+        let floats = [&self.left_floats, &self.right_floats];
+        if (0..2).all(|side| floats[side].len() == above.counts[side]) {
+            return true;
+        }
+        if above.float_ceiling.is_some_and(|ceiling| ceiling > y + offset) {
+            return false;
+        }
+
         let first = self.segments.partition_point(|segment| segment.y.start < y);
-        let (above, below) = self.segments.split_at_mut(first);
-        // No float reaches from above into the space that they are moved in
-        let is_free = |segment: &&mut Segment| {
-            !segment.insets.narrows(FloatInsets::NO_FLOATS) && segment.y.end == y && segment.y.start <= y + offset
-        };
-        let Some(space) = above.last_mut().filter(is_free) else { return false };
-        space.y.end += offset;
-        for segment in below {
-            segment.y.start += offset;
-            segment.y.end += offset;
-        }
-        for floats in [&mut self.left_floats, &mut self.right_floats] {
-            floats.iter_mut().rev().take_while(|placed| placed.y >= y).for_each(|placed| placed.y += offset);
-        }
-        for bottom in self.clear_bottoms.iter_mut().chain([&mut self.float_ceiling]).flatten() {
-            if *bottom >= y {
-                *bottom += offset;
+        let (upper, lower) = self.segments.split_at_mut(first);
+        // Whether there is nothing but free space from the others down to the lower one of the two positions
+        let space = upper
+            .last_mut()
+            .filter(|space| space.y.start <= y + offset)
+            .filter(|_| above.clear_bottoms.iter().flatten().all(|bottom| *bottom < y.min(y + offset)));
+        let has_space = space.is_some();
+        if let Some(space) = space {
+            space.y.end += offset;
+            for segment in lower {
+                segment.y.start += offset;
+                segment.y.end += offset;
+            }
+        } else {
+            // They must not overlap the others in the new position either
+            let bottom = |placed: &PlacedFloatedBox| placed.y + placed.height;
+            let overlaps = |side: usize, moved: &PlacedFloatedBox| {
+                let (top, end) = (moved.y + offset, bottom(moved) + offset);
+                let inner_edge = moved.x_inset + moved.width;
+                (0..2).any(|other_side| {
+                    floats[other_side][..above.counts[other_side]].iter().any(|other| {
+                        let is_beside = other.y < end && bottom(other) > top;
+                        let other_edge = other.x_inset + other.width;
+                        let is_clear = if side == other_side {
+                            moved.x_inset + FIT_TOLERANCE >= other_edge
+                        } else {
+                            inner_edge + other_edge <= self.available_width + FIT_TOLERANCE
+                        };
+                        is_beside && !is_clear
+                    })
+                })
+            };
+            if (0..2).any(|side| floats[side][above.counts[side]..].iter().any(|moved| overlaps(side, moved))) {
+                return false;
             }
         }
+
+        self.clear_bottoms = above.clear_bottoms;
+        self.float_ceiling = above.float_ceiling;
+        for (side, floats) in [&mut self.left_floats, &mut self.right_floats].into_iter().enumerate() {
+            for placed in &mut floats[above.counts[side]..] {
+                placed.y += offset;
+                let (top, bottom) = (placed.y, placed.y + placed.height);
+                self.clear_bottoms[side] = Some(self.clear_bottoms[side].map_or(bottom, |it| it.max(bottom)));
+                self.float_ceiling = Some(self.float_ceiling.map_or(top, |it| it.max(top)));
+            }
+        }
+        if !has_space {
+            self.rebuild_segments();
+        }
         true
+    }
+
+    /// Compute the segments from the placed floats
+    fn rebuild_segments(&mut self) {
+        let floats = [&self.left_floats, &self.right_floats];
+        let mut edges: Vec<f32> =
+            floats.iter().flat_map(|floats| floats.iter()).flat_map(|it| [it.y, it.y + it.height]).collect();
+        edges.sort_unstable_by(f32::total_cmp);
+        edges.dedup();
+        // A float without a height has a segment of its own
+        let mut flat: Vec<f32> =
+            floats.iter().flat_map(|floats| floats.iter()).filter(|it| it.height == 0.0).map(|it| it.y).collect();
+        flat.sort_unstable_by(f32::total_cmp);
+        flat.dedup();
+
+        self.segments.clear();
+        let mut start = f32::NEG_INFINITY;
+        let mut flat = flat.into_iter().peekable();
+        for edge in edges {
+            self.segments.push(Segment { y: start..edge, insets: FloatInsets::NO_FLOATS });
+            if flat.next_if_eq(&edge).is_some() {
+                self.segments.push(Segment { y: edge..edge, insets: FloatInsets::NO_FLOATS });
+            }
+            start = edge;
+        }
+
+        self.last_placed_floats = [0..0, 0..0];
+        for (floats, direction) in
+            [(&self.left_floats, FloatDirection::Left), (&self.right_floats, FloatDirection::Right)]
+        {
+            let last = &mut self.last_placed_floats[direction as usize];
+            for placed in floats {
+                let bottom = placed.y + placed.height;
+                let first = self.segments.partition_point(|it| it.y.start < placed.y);
+                let len = self.segments[first..]
+                    .partition_point(|it| it.y.start < bottom || (placed.height == 0.0 && it.y.end == bottom));
+                if placed.width > 0.0 {
+                    for segment in &mut self.segments[first..first + len] {
+                        segment.insets[direction] = segment.insets[direction].max(placed.x_inset + placed.width);
+                    }
+                }
+                *last = last.start.max(first)..last.end.max(first + len);
+            }
+        }
     }
 
     /// Inner implementation of float placement, split into a separate function so that it can early-return

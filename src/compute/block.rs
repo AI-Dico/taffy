@@ -24,7 +24,7 @@ use crate::{
 
 #[cfg(feature = "float_layout")]
 use super::float::{
-    BfcSlot, ContentSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, SavedFloatContext,
+    BfcSlot, ContentSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, FloatsAbove, SavedFloatContext,
 };
 #[cfg(feature = "float_layout")]
 use crate::{Clear, Float, FloatDirection};
@@ -134,11 +134,23 @@ pub struct BlockContext<'bfc> {
     /// `None` if no in-flow content has been committed yet.
     #[cfg(feature = "float_layout")]
     top_adjoining_floats: Option<[bool; 2]>,
-    /// The margins above the block that collapse through its top edge, and the y-offset (like `y_offset`)
-    /// that it would have without them. `y_offset` also counts those of its first children, see
-    /// [`LeadingMargins`]. `None` if clearance or the context itself gives the block its position.
+    /// What the position of the block comes from. `None` if clearance or the context itself gives it.
     #[cfg(feature = "float_layout")]
-    top_strut: Option<(f32, CollapsibleMarginSet)>,
+    top_strut: Option<TopStrut>,
+}
+
+/// The margins above a block that collapse through its top edge
+#[cfg(feature = "float_layout")]
+#[derive(Debug, Clone, Copy)]
+struct TopStrut {
+    /// The y-offset (like [`BlockContext::y_offset`]) that the block would have without them. `y_offset` also
+    /// counts those of its first children, see [`LeadingMargins`].
+    y: f32,
+    /// The margins
+    margins: CollapsibleMarginSet,
+    /// The floats before the outermost block whose top edge they collapse through. Only later floats move
+    /// with the block.
+    floats_above: FloatsAbove,
 }
 
 impl BlockContext<'_> {
@@ -345,14 +357,16 @@ impl BlockContext<'_> {
     /// The position of the box edge below `margins`, the ones in this block that precede the edge, if they
     /// and the edge are at the top of this block so that they collapse through it.
     fn top_strut_position(&self, margins: CollapsibleMarginSet) -> f32 {
-        self.top_strut.map_or(0.0, |(y, above)| y + above.collapse_with_set(margins).resolve() - self.y_offset)
+        self.top_strut.map_or(0.0, |strut| strut.y + strut.margins.collapse_with_set(margins).resolve() - self.y_offset)
     }
 
     /// Move this block down by `offset` along with the floats that adjoin its top edge. Returns `false` if there
     /// are other floats in the way.
     fn move_with_adjoining_floats(&mut self, offset: f32) -> bool {
-        let can_move =
-            self.adjoining_floats == [false, false] || self.bfc.float_context.move_floats_below(self.y_offset, offset);
+        let can_move = self.adjoining_floats == [false, false]
+            || self.top_strut.is_none_or(|strut| {
+                self.bfc.float_context.move_floats_since(&strut.floats_above, self.y_offset, offset)
+            });
         if can_move {
             self.y_offset += offset;
         }
@@ -1861,9 +1875,15 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 item.has_keyword_limits && item.is_in_same_bfc && run_mode == RunMode::ComputeSize;
             // A block container's first baseline is that of its first in-flow child that has one,
             // so children are asked for it until one is found
+            #[cfg(feature = "float_layout")]
+            let depends_on_floats = item.is_in_same_bfc && block_ctx.bfc.float_context.has_floats();
+            #[cfg(not(feature = "float_layout"))]
+            let depends_on_floats = false;
+            // A later measurement for the last baseline would be without the floats
+            let requests_last = reports_children || depends_on_floats || Some(index) == last_in_flow_index;
             let child_requested_baselines = RequestedBaselines::new(
                 requested_baselines.first() && (reports_children || first_baseline.is_none()),
-                requested_baselines.last() && (reports_children || Some(index) == last_in_flow_index),
+                requested_baselines.last() && requests_last,
             );
 
             // The inputs to lay the item out with, given the stretch width available to it
@@ -2088,15 +2108,20 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             #[cfg(feature = "float_layout")]
             let (estimated_y, child_top_strut) = {
                 let strut = if margins_leave_top {
-                    block_ctx
-                        .top_strut
-                        .map(|(y, margins)| (y, margins.collapse_with_set(active_collapsible_margin_set)))
+                    block_ctx.top_strut.map(|strut| TopStrut {
+                        margins: strut.margins.collapse_with_set(active_collapsible_margin_set),
+                        ..strut
+                    })
                 } else {
-                    Some((committed_y_offset + block_ctx.y_offset, active_collapsible_margin_set))
+                    Some(TopStrut {
+                        y: committed_y_offset + block_ctx.y_offset,
+                        margins: active_collapsible_margin_set,
+                        floats_above: block_ctx.bfc.float_context.floats_above(),
+                    })
                 };
                 let mut position = committed_y_offset;
                 let mut is_cleared = forced_clearance || position < clear_pos;
-                if let Some((y, margins)) =
+                if let Some(TopStrut { y, margins, .. }) =
                     strut.filter(|_| item.is_in_same_bfc && (!margins_leave_top || clear_threshold.is_some()))
                 {
                     let y = y - block_ctx.y_offset;
@@ -2112,7 +2137,9 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     (clear_pos, None)
                 } else {
                     let own_margin = item_non_auto_margin.top;
-                    (position, strut.map(|(y, margins)| (y, margins.collapse_with_margin(own_margin))))
+                    let strut = strut
+                        .map(|strut| TopStrut { margins: strut.margins.collapse_with_margin(own_margin), ..strut });
+                    (position, strut)
                 }
             };
             #[cfg(not(feature = "float_layout"))]
@@ -2393,7 +2420,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             first_baseline = first_baseline.or(item.baselines.first());
             if item.baselines.last().is_some() {
                 last_baseline = item.baselines.last();
-            } else if requested_baselines.last() {
+            } else if requested_baselines.last() && !child_requested_baselines.last() {
                 let insets = insets_of(final_size.width);
                 last_baseline_candidates.push((index, inputs, location.y - inset_offset.y, insets));
             }

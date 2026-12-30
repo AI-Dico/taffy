@@ -333,6 +333,11 @@ impl KeywordLimits {
         })
     }
 
+    /// The size where the style has a length or a percentage, within the limits that are one as well
+    pub(crate) fn definite_size(&self) -> Size<Option<f32>> {
+        self.size.maybe_clamp(self.min_size, self.max_size).maybe_max(self.padding_border)
+    }
+
     /// Limit `width`, or if it is `None` the content's width in `auto_space`.
     ///
     /// `fit-content` is the content's width in `fit_space`. `stretch` is `stretch_width`: it behaves as the
@@ -417,7 +422,7 @@ impl KeywordLimits {
         );
         let limited = f32_max(limited, self.padding_border.height);
         // Percentages do not resolve against a height that comes from the content
-        let is_definite = height.is_some() && limited != content;
+        let is_definite = height.is_some_and(|height| limited == height || limited != content);
         (if height.is_none() && limited == content { None } else { Some(limited) }, is_definite)
     }
 

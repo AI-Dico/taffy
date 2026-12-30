@@ -592,6 +592,17 @@ impl GridItem {
         if KeywordLimits::applies_to(self) { SizingMode::KeywordLimited } else { SizingMode::InherentSize }
     }
 
+    /// The known dimensions to measure the baseline of the item with, in a grid with the given inner size: its own
+    /// size if the mode that it is measured in leaves that out.
+    pub fn baseline_known_dimensions(
+        &self,
+        tree: &impl LayoutPartialTree,
+        inner_node_size: Size<Option<f32>>,
+    ) -> Size<Option<f32>> {
+        KeywordLimits::new(self, inner_node_size, |val, basis| tree.calc(val, basis))
+            .map_or(Size::NONE, |limits| limits.definite_size())
+    }
+
     /// Apply the item's minimum and maximum size to `inputs` if any of them is a sizing keyword. The grid area is
     /// the parent size.
     pub fn limit_inputs(&self, tree: &mut impl LayoutPartialTree, inputs: &mut LayoutInput) {
