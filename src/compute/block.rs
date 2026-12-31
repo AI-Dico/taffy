@@ -505,6 +505,8 @@ struct BlockItem {
     /// The `justify-self` style of the item (used to align in-flow items and to derive the static position of
     /// out-of-flow items)
     justify_self: Option<AlignSelf>,
+    /// Whether the last baseline of this item is its block-end margin edge
+    last_baseline_is_margin_edge: bool,
     /// The final offset of this item
     inset: Rect<LengthPercentageAuto>,
     /// The margin of this item
@@ -771,7 +773,8 @@ fn compute_inner(
             .height
             .filter(|_| inputs.known_dimensions_are_definite.height)
             // A height that the content limits is still the specified one for percentages
-            .or(if inputs.sizing_mode == SizingMode::KeywordLimited { size.height } else { None }),
+            .or(if inputs.sizing_mode == SizingMode::KeywordLimited { size.height } else { None })
+            .or(if style.hands_on_percentage_height() { parent_size.height } else { None }),
     };
     let container_content_box_size = percentage_basis_dimensions.maybe_sub(content_box_inset.sum_axes());
 
@@ -1252,6 +1255,7 @@ fn generate_item_list(
                 direction: child_style.direction(),
                 align_self: child_style.align_self(),
                 justify_self: child_style.justify_self(),
+                last_baseline_is_margin_edge: child_style.last_baseline_is_margin_edge(),
                 inset: child_style.inset(),
                 margin: child_style.margin(),
                 padding,
@@ -1942,7 +1946,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             let requests_last = reports_children || depends_on_floats || Some(index) == last_in_flow_index;
             let child_requested_baselines = RequestedBaselines::new(
                 requested_baselines.first() && (reports_children || first_baseline.is_none()),
-                requested_baselines.last() && requests_last,
+                requested_baselines.last() && requests_last && !item.last_baseline_is_margin_edge,
             );
 
             // The inputs to lay the item out with, given the stretch width available to it
@@ -2470,9 +2474,14 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
 
             // A block container's first baseline is the first baseline of its first in-flow child
             // that has one. The child's relative offset does not affect it.
+            let item_last_baseline = if item.last_baseline_is_margin_edge {
+                requested_baselines.last().then_some(item_layout.size.height + resolved_margin.bottom)
+            } else {
+                child_last_baseline(item_layout.baselines.last(), item_layout.size.height, item.overflow.y)
+            };
             item.baselines = Baselines::new(
                 child_first_baseline(item_layout.baselines.first(), item_layout.size.height, item.overflow.y),
-                child_last_baseline(item_layout.baselines.last(), item_layout.size.height, item.overflow.y),
+                item_last_baseline,
             )
             .offset(location.y - inset_offset.y);
             item.relative_offset_y = inset_offset.y;
