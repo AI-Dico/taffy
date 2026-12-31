@@ -547,4 +547,44 @@ mod oof_hoisting {
             }
         }
     }
+
+    /// `stretch` fills the containing block from the static position on if both insets are `auto`.
+    #[test]
+    fn stretch_starts_at_the_static_position() {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let abs = tree
+            .new_leaf(Style {
+                position: Position::Absolute,
+                size: Size { width: Dimension::stretch(), height: Dimension::stretch() },
+                margin: Rect { left: length(3.0), top: length(4.0), right: length(5.0), bottom: length(6.0) },
+                ..Default::default()
+            })
+            .unwrap();
+        let parent = tree
+            .new_with_children(
+                Style {
+                    display: Display::Block,
+                    margin: Rect { left: length(40.0), top: length(0.0), right: length(20.0), bottom: length(0.0) },
+                    padding: Rect { left: length(0.0), top: length(30.0), right: length(0.0), bottom: length(0.0) },
+                    ..Default::default()
+                },
+                &[abs],
+            )
+            .unwrap();
+        let cb = tree
+            .new_with_children(
+                Style {
+                    display: Display::Block,
+                    position: Position::Relative,
+                    size: Size { width: length(200.0), height: length(100.0) },
+                    ..Default::default()
+                },
+                &[parent],
+            )
+            .unwrap();
+        tree.compute_layout(cb, Size::MAX_CONTENT).unwrap();
+        let layout = tree.layout(abs).unwrap();
+        assert_eq!(layout.location, Point { x: 43.0, y: 34.0 });
+        assert_eq!(layout.size, Size { width: 152.0, height: 60.0 });
+    }
 }

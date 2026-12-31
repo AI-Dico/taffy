@@ -1,4 +1,5 @@
 //! Style types for Block layout
+use crate::geometry::Line;
 use crate::style::{AlignContent, AlignItems, AlignSelf};
 use crate::{CoreStyle, Style};
 
@@ -23,6 +24,14 @@ pub trait BlockContainerStyle: CoreStyle {
     fn justify_items(&self) -> AlignItems {
         Style::<Self::CustomIdent>::DEFAULT.justify_items
     }
+
+    /// Where an empty line in `area` (what floats leave of this container's content box) has its content.
+    /// `width` is that of the content box. Out-of-flow children that would have been inline-level have their
+    /// static position there. The default is the start edge.
+    #[inline(always)]
+    fn empty_line_position(&self, area: Line<f32>, _width: f32) -> f32 {
+        if self.direction().is_rtl() { area.end } else { area.start }
+    }
 }
 
 /// The set of styles required for a Block layout item (child of a Block container)
@@ -45,6 +54,12 @@ pub trait BlockItemStyle: CoreStyle {
     #[inline(always)]
     fn justify_self(&self) -> Option<AlignSelf> {
         None
+    }
+
+    /// Whether an out-of-flow (absolutely positioned) child would have been inline-level in the flow
+    #[inline(always)]
+    fn is_inline_level(&self) -> bool {
+        false
     }
 
     /// The `align-content` of the item (if it is itself a block container). A non-`normal`

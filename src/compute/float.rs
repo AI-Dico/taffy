@@ -851,11 +851,8 @@ impl FloatContext {
         let at_least = after.map(|idx| idx + 1).unwrap_or(0);
         let hwm = at_least.max(self.cleared_segment(clear).unwrap_or(0));
 
-        let start_idx = self
-            .segments
-            .get(hwm..)
-            .and_then(|segments| segments.iter().position(|segment| segment.y.end > min_y).map(|idx| idx + hwm));
-        let start_idx = start_idx.unwrap_or(self.segments.len());
+        // Not a scan: that takes quadratic time for many lines or static positions beside floats
+        let start_idx = hwm.max(self.segments.partition_point(|segment| segment.y.end <= min_y));
         let segment = self.segments.get(start_idx);
         match segment {
             Some(segment) => {
