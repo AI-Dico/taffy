@@ -182,6 +182,7 @@ pub fn compute_root_layout(
             // The root is the initial containing block and claims all remaining candidates
             ContainingBlockClaims::ALL,
             overflow,
+            crate::tree::OofPositioningArea { size: area_size, offset: area_offset },
             Point { x: direction.is_rtl(), y: false },
             &mut hoisted,
             &mut unclaimed,

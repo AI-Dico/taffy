@@ -363,6 +363,7 @@ pub fn compute_oof_layout(tree: &mut impl LayoutContainingBlock, node_id: NodeId
         area,
         direction,
         claims,
+        area,
         reversed,
     );
     // Always record the hoisted child list (even when empty) so that lists recorded by previous
@@ -389,8 +390,8 @@ pub struct OofLayoutResult {
     pub hoisted: Vec<NodeId>,
     /// Candidates not claimed by this pass, which must continue bubbling.
     pub unclaimed: OofCandidates,
-    /// Scrollable overflow contributed by the claimed candidates, relative to the positioning
-    /// area's inner top-left edge, in physical coordinates (RTL is not mirrored).
+    /// Scrollable overflow contributed by the claimed candidates, relative to the inner top-left
+    /// edge of the geometry owner's padding box, in physical coordinates (RTL is not mirrored).
     pub scrollable_overflow_rect: Rect<f32>,
 }
 
@@ -402,7 +403,8 @@ pub struct OofLayoutResult {
 ///
 /// `geometry_owner` supplies the layout tree operations, detailed layout information, and
 /// scroll-container state used by the positioning pass. `direction` and `claims` describe the
-/// actual CSS containing block.
+/// actual CSS containing block. `padding_box` is that of the geometry owner: which overflow can be
+/// scrolled to depends on it, and not on the area.
 pub fn compute_oof_layout_for_area(
     tree: &mut impl LayoutContainingBlock,
     geometry_owner: NodeId,
@@ -410,7 +412,9 @@ pub fn compute_oof_layout_for_area(
     area: OofPositioningArea,
     direction: Direction,
     claims: ContainingBlockClaims,
+    padding_box: OofPositioningArea,
 ) -> OofLayoutResult {
+    let owner_direction = tree.get_core_container_style(geometry_owner).direction();
     compute_oof_layout_for_area_with_origin(
         tree,
         geometry_owner,
@@ -418,7 +422,8 @@ pub fn compute_oof_layout_for_area(
         area,
         direction,
         claims,
-        Point { x: direction.is_rtl(), y: false },
+        padding_box,
+        Point { x: owner_direction.is_rtl(), y: false },
     )
 }
 
@@ -431,6 +436,7 @@ fn compute_oof_layout_for_area_with_origin(
     area: OofPositioningArea,
     direction: Direction,
     claims: ContainingBlockClaims,
+    padding_box: OofPositioningArea,
     reversed: Point<bool>,
 ) -> OofLayoutResult {
     let overflow = tree.get_core_container_style(geometry_owner).overflow();
@@ -446,6 +452,7 @@ fn compute_oof_layout_for_area_with_origin(
         direction,
         claims,
         overflow,
+        padding_box,
         reversed,
         &mut hoisted,
         &mut unclaimed,
@@ -454,7 +461,7 @@ fn compute_oof_layout_for_area_with_origin(
     #[cfg(feature = "content_size")]
     let scrollable_overflow_rect = finalize_scrollable_overflow(
         scrollable_overflow_rect,
-        area.size,
+        padding_box.size,
         reversed,
         overflow.x.is_scroll_container() || overflow.y.is_scroll_container(),
     )
@@ -834,6 +841,8 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
 /// - `claims` describes which out-of-flow positions the current node acts as a containing block
 ///   for (see [`CoreStyle::is_containing_block`]). The final root positioning pass claims all.
 /// - `container_overflow` is the `overflow` style of the containing block.
+/// - `padding_box` is what the scrollable overflow is relative to. It differs from the area if the containing
+///   block has no layout node.
 ///
 /// Laying out a claimed box may surface further candidates from within its subtree (e.g. a
 /// `position: fixed` descendant of a `position: absolute` box). These are re-swept: claimed ones
@@ -851,6 +860,7 @@ pub(crate) fn perform_oof_layout(
     direction: Direction,
     claims: ContainingBlockClaims,
     container_overflow: Point<Overflow>,
+    #[cfg_attr(not(feature = "content_size"), allow(unused_variables))] padding_box: OofPositioningArea,
     #[cfg_attr(not(feature = "content_size"), allow(unused_variables))] reversed: Point<bool>,
     hoisted: &mut Vec<NodeId>,
     unclaimed: &mut OofCandidates,
@@ -859,7 +869,8 @@ pub(crate) fn perform_oof_layout(
     let mut absolute_overflow_rect = Rect::ZERO;
     #[cfg(feature = "content_size")]
     if direction.is_rtl() {
-        absolute_overflow_rect = absolute_overflow_rect.union(Rect { right: area_size.width.max(0.0), ..Rect::ZERO });
+        absolute_overflow_rect =
+            absolute_overflow_rect.union(Rect { right: padding_box.size.width.max(0.0), ..Rect::ZERO });
     }
 
     if candidates.is_empty() {
@@ -871,7 +882,7 @@ pub(crate) fn perform_oof_layout(
     #[cfg(feature = "content_size")]
     let overflow_container = ScrollableOverflowContainer {
         parent_is_scroll_container: is_scroll_container,
-        parent_size: area_size,
+        parent_size: padding_box.size,
         reversed,
         padding: Rect::ZERO,
     };
@@ -934,7 +945,8 @@ pub(crate) fn perform_oof_layout(
 
         #[cfg(feature = "content_size")]
         {
-            let relative_location = Point { x: location.x - area_offset.x, y: location.y - area_offset.y };
+            let relative_location =
+                Point { x: location.x - padding_box.offset.x, y: location.y - padding_box.offset.y };
             absolute_overflow_rect = absolute_overflow_rect.union(compute_scrollable_overflow_contribution(
                 relative_location,
                 final_size,
