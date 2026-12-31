@@ -1,6 +1,8 @@
 //! Contains GridItem used to represent a single grid item during layout
 use super::{GridTrack, TrackCounts};
-use crate::compute::common::sizing_keyword::{KeywordLimits, SizingKeywordResolution, resolve_sizing_keyword};
+use crate::compute::common::sizing_keyword::{
+    KeywordLimits, SizingKeywordResolution, resolve_sizing_keyword, transfer_limit,
+};
 use crate::compute::grid::OriginZeroLine;
 use crate::geometry::AbstractAxis;
 use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
@@ -495,24 +497,16 @@ impl GridItem {
         let padding_border_size = (padding + border).sum_axes();
         let box_sizing_adjustment =
             if self.box_sizing == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
-        let inherent_size = self
-            .size
-            .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment);
-        let min_size = self
-            .min_size
-            .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
+        let style_size = self.size.maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis));
+        let inherent_size = style_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
+        let min_size = self.min_size.maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis));
+        let min_size = transfer_limit(min_size, aspect_ratio, style_size)
             .maybe_add(box_sizing_adjustment)
             // The size of the item is floored by its padding and border
             .or(padding_border_size.map(Some))
             .maybe_max(padding_border_size);
-        let max_size = self
-            .max_size
-            .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment);
+        let max_size = self.max_size.maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis));
+        let max_size = transfer_limit(max_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
 
         let grid_area_minus_item_margins_size = grid_area_size.maybe_sub(margins).maybe_max(Size::ZERO);
 

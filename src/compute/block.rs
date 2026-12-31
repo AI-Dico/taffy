@@ -426,7 +426,9 @@ use super::common::scrollable_overflow::{
 };
 #[cfg(feature = "float_layout")]
 use super::common::sizing_keyword::is_content_limit;
-use super::common::sizing_keyword::{KeywordLimits, SizingKeywordResolution, own_limits, resolve_sizing_keyword};
+use super::common::sizing_keyword::{
+    KeywordLimits, SizingKeywordResolution, own_limits, resolve_sizing_keyword, transfer_limit,
+};
 
 /// Whether `clear` applies to one of the `sides` (left, right) that are set
 #[cfg(feature = "float_layout")]
@@ -606,11 +608,9 @@ fn compute_block_layout_inner(
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
 
-    let min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let style_size = style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = style.min_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = transfer_limit(min_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
     let max_size = style.max_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
     let max_size =
         transfer_maximum(max_size, aspect_ratio, known_dimensions.width.is_none() && style.size().width.is_auto())
@@ -738,11 +738,9 @@ fn compute_inner(
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
-    let min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let style_size = style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = style.min_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = transfer_limit(min_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
     let max_size = style.max_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
     let max_size =
         transfer_maximum(max_size, aspect_ratio, known_dimensions.width.is_none() && style.size().width.is_auto())
@@ -1214,6 +1212,7 @@ fn generate_item_list(
 
             let has_keyword_limits = !is_table && KeywordLimits::applies_to(&child_style);
             let style_size = child_style.size().maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis));
+            let min_size = child_style.min_size().maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis));
             let max_size = child_style.max_size().maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis));
             let mut size = style_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
             if has_keyword_limits && style_size.height.is_none() {
@@ -1238,11 +1237,7 @@ fn generate_item_list(
                 has_keyword_limits,
                 size,
                 is_height_from_ratio: style_size.height.is_none() && size.height.is_some(),
-                min_size: child_style
-                    .min_size()
-                    .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
+                min_size: transfer_limit(min_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment),
                 max_size: transfer_maximum(max_size, aspect_ratio, style_size.width.is_none())
                     .maybe_add(box_sizing_adjustment),
                 overflow,

@@ -37,7 +37,7 @@ pub(crate) mod flexbox;
 #[cfg(feature = "grid")]
 pub(crate) mod grid;
 
-pub use common::sizing_keyword::{KeywordLimits, own_limits};
+pub use common::sizing_keyword::{KeywordLimits, own_limits, transfer_limit};
 pub use leaf::compute_leaf_layout;
 pub use oof::{OofLayoutResult, compute_oof_layout, compute_oof_layout_for_area, resolve_static_offset};
 
@@ -228,19 +228,12 @@ fn compute_in_flow_root_layout(
             let box_sizing_adjustment =
                 if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
 
-            let min_size = style
-                .min_size()
-                .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-                .maybe_apply_aspect_ratio(aspect_ratio)
-                .maybe_add(box_sizing_adjustment);
-            let max_size = style
-                .max_size()
-                .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-                .maybe_apply_aspect_ratio(aspect_ratio)
-                .maybe_add(box_sizing_adjustment);
-            let clamped_style_size = style
-                .size()
-                .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+            let style_size = style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+            let min_size = style.min_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+            let min_size = transfer_limit(min_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
+            let max_size = style.max_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+            let max_size = transfer_limit(max_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
+            let clamped_style_size = style_size
                 .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment)
                 .maybe_clamp(min_size, max_size);

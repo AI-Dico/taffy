@@ -203,6 +203,22 @@ pub(crate) fn resolve_limit(
     }
 }
 
+/// The minimum or maximum size of a box, with what the aspect ratio transfers to the other axis. A limit is only
+/// transferred to an axis in which the `size` of the box is automatic
+/// <https://drafts.csswg.org/css-sizing-4/#aspect-ratio-size-transfers>
+#[inline]
+pub fn transfer_limit(
+    limit: Size<Option<f32>>,
+    aspect_ratio: Option<f32>,
+    size: Size<Option<f32>>,
+) -> Size<Option<f32>> {
+    let transferred = limit.maybe_apply_aspect_ratio(aspect_ratio);
+    Size {
+        width: limit.width.or(transferred.width.filter(|_| size.width.is_none())),
+        height: limit.height.or(transferred.height.filter(|_| size.height.is_none())),
+    }
+}
+
 /// The minimum and maximum size that a box applies to itself.
 ///
 /// In [`SizingMode::KeywordLimited`] a known dimension is limited already, and the parent limits an automatic

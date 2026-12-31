@@ -21,7 +21,9 @@ use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
 use crate::compute::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution,
 };
-use crate::compute::common::sizing_keyword::{KeywordLimits, SizingKeywordResolution, resolve_sizing_keyword};
+use crate::compute::common::sizing_keyword::{
+    KeywordLimits, SizingKeywordResolution, resolve_sizing_keyword, transfer_limit,
+};
 use crate::{AbsoluteAxis, BoxSizing, Direction, LayoutGridContainer};
 
 /// Align the grid tracks within the grid according to the align-content (rows) or
@@ -169,10 +171,8 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
 
     let size_style = style.size();
-    let inherent_size = size_style
-        .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let style_size = size_style.maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis));
+    let inherent_size = style_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
     let min_size = style
         .min_size()
         .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
@@ -180,11 +180,8 @@ pub(super) fn align_and_position_item<Tree: LayoutGridContainer>(
         .or(padding_border_size.map(Some))
         .maybe_max(padding_border_size)
         .maybe_apply_aspect_ratio(aspect_ratio);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let max_size = style.max_size().maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis));
+    let max_size = transfer_limit(max_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
     let (inherent_size, min_size, max_size) = match subgrid_size {
         Some(size) => (size.map(Some), Size::NONE, Size::NONE),
         None if keyword_limits.is_some() => (inherent_size, Size::NONE, Size::NONE),
