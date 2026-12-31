@@ -6,7 +6,7 @@ use crate::style::{
 };
 use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{
-    AxisStaticPosition, LayoutPartialTree, LayoutPartialTreeExt, NodeId, OofCandidate, OofCandidates,
+    AxisStaticEdge, AxisStaticPosition, LayoutPartialTree, LayoutPartialTreeExt, NodeId, OofCandidate, OofCandidates,
     OofPositioningArea,
 };
 use crate::tree::{
@@ -521,6 +521,10 @@ struct BlockItem {
     /// The computed "static position" of this item. The static position is the position
     /// taking into account padding, border, margins, and scrollbar_gutters but not inset
     static_position: Point<f32>,
+    /// Whether this is an out-of-flow item that would have been inline-level
+    is_inline_level: bool,
+    /// What floats leave of the container's content box at the static position of an inline-level item
+    static_line: Line<f32>,
     /// Whether margins can be collapsed through this item
     can_be_collapsed_through: bool,
 
@@ -1070,6 +1074,23 @@ fn compute_inner(
                 end: container_outer_width - resolved_content_box_inset.right,
             };
             let block_area = Line { start: item.static_position.y, end: item.static_position.y };
+            // That of an inline-level child is where the line with it would have its content
+            // <https://www.w3.org/TR/css-position-3/#staticpos-rect>
+            if item.is_inline_level {
+                let width = inline_area.end - inline_area.start;
+                let x = tree.get_block_container_style(node_id).empty_line_position(item.static_line, width);
+                let edge = if direction.is_rtl() { AxisStaticEdge::End } else { AxisStaticEdge::Start };
+                candidates.push(OofCandidate {
+                    node: item.node_id,
+                    order: item.order,
+                    position: item.position,
+                    static_position: Point {
+                        x: AxisStaticPosition::from_edge(x, edge),
+                        y: AxisStaticPosition::from_edge(item.static_position.y, AxisStaticEdge::Start),
+                    },
+                });
+                continue;
+            }
             // A `justify_self` of `None` takes the container's `justify-items`. Block containers have
             // no `align-items`, so an `align_self` of `None` behaves as `normal`.
             let justify_self =
@@ -1240,6 +1261,8 @@ fn generate_item_list(
                 // Fields to be computed later (for now we initialise with dummy values)
                 computed_size: Size::zero(),
                 static_position: Point::zero(),
+                is_inline_level: position.is_out_of_flow() && child_style.is_inline_level(),
+                static_line: Line { start: 0.0, end: 0.0 },
                 can_be_collapsed_through: false,
                 final_layout: None,
                 baselines: Baselines::NONE,
@@ -1714,7 +1737,18 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 Direction::Ltr => resolved_content_box_inset.left,
                 Direction::Rtl => container_outer_width - resolved_content_box_inset.right,
             };
-            item.static_position = Point { x, y: y_offset_for_absolute }
+            item.static_position = Point { x, y: y_offset_for_absolute };
+            if item.is_inline_level {
+                item.static_line = Line {
+                    start: resolved_content_box_inset.left,
+                    end: container_outer_width - resolved_content_box_inset.right,
+                };
+                #[cfg(feature = "float_layout")]
+                {
+                    let slot = block_ctx.find_content_slot(y_offset_for_absolute, 0.0, Clear::None, None);
+                    item.static_line = Line { start: slot.x, end: slot.x + slot.width };
+                }
+            }
         } else {
             let item_margin = item
                 .margin

@@ -1,6 +1,6 @@
 //! Shared resolution logic for sizing keywords (`min-content`, `max-content`, `fit-content`,
 //! `fit-content(...)`, and `stretch`) on the `width`/`height` style properties
-use crate::geometry::{AbsoluteAxis, Line, Rect, Size};
+use crate::geometry::{AbsoluteAxis, Line, Size};
 use crate::style::AvailableSpace;
 use crate::style::CalcHandle;
 use crate::style::{BoxSizing, CoreStyle};
@@ -70,8 +70,8 @@ pub(crate) struct AbsoluteSizingKeywordsOutput {
 ///
 /// - `area_size` is the size of the item's containing block (which insets and percentages
 ///   resolve against).
-/// - The stretch size in each axis is the containing block minus the item's insets and margins
-///   in that axis.
+/// - `stretch_size` is the inset-modified containing block minus the item's margins. That is not the
+///   whole containing block if both insets of an axis are `auto`: they come from the static position.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_absolute_sizing_keywords(
     tree: &mut impl LayoutPartialTree,
@@ -79,29 +79,9 @@ pub(crate) fn resolve_absolute_sizing_keywords(
     known_dimensions: &mut Size<Option<f32>>,
     size_style: Size<Dimension>,
     area_size: Size<f32>,
-    inset: Rect<Option<f32>>,
-    margin: Rect<Option<f32>>,
+    stretch_size: Size<f32>,
     sizing_mode: SizingMode,
 ) -> AbsoluteSizingKeywordsOutput {
-    let stretch_size = Size {
-        width: f32_max(
-            area_size.width
-                - inset.left.unwrap_or(0.0)
-                - inset.right.unwrap_or(0.0)
-                - margin.left.unwrap_or(0.0)
-                - margin.right.unwrap_or(0.0),
-            0.0,
-        ),
-        height: f32_max(
-            area_size.height
-                - inset.top.unwrap_or(0.0)
-                - inset.bottom.unwrap_or(0.0)
-                - margin.top.unwrap_or(0.0)
-                - margin.bottom.unwrap_or(0.0),
-            0.0,
-        ),
-    };
-
     let keyword_width = if known_dimensions.width.is_none() {
         resolve_sizing_keyword(size_style.width, Some(stretch_size.width), Some(area_size.width), |val, basis| {
             tree.calc(val, basis)

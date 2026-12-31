@@ -1243,6 +1243,11 @@ impl<T: BlockContainerStyle> BlockContainerStyle for &'_ T {
     fn justify_items(&self) -> AlignItems {
         (*self).justify_items()
     }
+
+    #[inline(always)]
+    fn empty_line_position(&self, area: crate::geometry::Line<f32>, width: f32) -> f32 {
+        (*self).empty_line_position(area, width)
+    }
 }
 
 #[cfg(feature = "block_layout")]
@@ -1295,6 +1300,11 @@ impl<T: BlockItemStyle> BlockItemStyle for &'_ T {
     #[inline(always)]
     fn justify_self(&self) -> Option<AlignSelf> {
         (*self).justify_self()
+    }
+
+    #[inline(always)]
+    fn is_inline_level(&self) -> bool {
+        (*self).is_inline_level()
     }
 
     #[inline(always)]
