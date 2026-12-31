@@ -1243,6 +1243,10 @@ impl<T: BlockContainerStyle> BlockContainerStyle for &'_ T {
     fn justify_items(&self) -> AlignItems {
         (*self).justify_items()
     }
+    #[inline(always)]
+    fn hands_on_percentage_height(&self) -> bool {
+        (*self).hands_on_percentage_height()
+    }
 }
 
 #[cfg(feature = "block_layout")]
@@ -1300,6 +1304,11 @@ impl<T: BlockItemStyle> BlockItemStyle for &'_ T {
     #[inline(always)]
     fn align_content(&self) -> AlignContent {
         (*self).align_content()
+    }
+
+    #[inline(always)]
+    fn last_baseline_is_margin_edge(&self) -> bool {
+        (*self).last_baseline_is_margin_edge()
     }
 
     #[cfg(feature = "float_layout")]

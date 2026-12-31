@@ -23,6 +23,14 @@ pub trait BlockContainerStyle: CoreStyle {
     fn justify_items(&self) -> AlignItems {
         Style::<Self::CustomIdent>::DEFAULT.justify_items
     }
+
+    /// Whether the percentage heights of the children are of the height that those of this container
+    /// are of. This is so for boxes that CSS does not count as a containing block, such as anonymous
+    /// blocks. Such a container should have an automatic height, and no padding or border.
+    #[inline(always)]
+    fn hands_on_percentage_height(&self) -> bool {
+        false
+    }
 }
 
 /// The set of styles required for a Block layout item (child of a Block container)
@@ -54,6 +62,14 @@ pub trait BlockItemStyle: CoreStyle {
     #[inline(always)]
     fn align_content(&self) -> AlignContent {
         AlignContent::NORMAL
+    }
+
+    /// Whether the last baseline of the item is its block-end margin edge, and not one of its content.
+    /// This is so for block containers that are scroll containers
+    /// (<https://www.w3.org/TR/css-align-3/#baseline-export>).
+    #[inline(always)]
+    fn last_baseline_is_margin_edge(&self) -> bool {
+        false
     }
 
     /// Whether the item is a floated
