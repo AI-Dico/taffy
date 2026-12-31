@@ -1,6 +1,8 @@
 mod hand_written {
     mod absolute_replaced;
     mod adversarial_styles;
+    #[cfg(all(feature = "flexbox", feature = "grid", feature = "block_layout"))]
+    mod automatic_sizes;
     mod baseline;
     mod block_margin;
     mod block_replaced;

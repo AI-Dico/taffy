@@ -542,6 +542,10 @@ pub(super) fn align_item_within_area(
 
     let overflows = resolved_size + non_auto_margin.sum() > grid_area_size;
     let alignment_keyword = resolve_self_alignment_safety(alignment_style, overflows);
+    // Auto margins leave no space to align the item in, and an item that does not fit overflows at the end
+    // <https://www.w3.org/TR/css-grid-1/#auto-margins>
+    let has_auto_margin = auto_margin_count > 0 && !position.is_out_of_flow();
+    let alignment_keyword = if has_auto_margin { AlignItemsKeyword::Start } else { alignment_keyword };
 
     // Compute offset in the axis
     let alignment_based_offset = match alignment_keyword {

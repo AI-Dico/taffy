@@ -1,6 +1,6 @@
 //! Implements the track sizing algorithm
 //! <https://www.w3.org/TR/css-grid-1/#layout-algorithm>
-use super::types::{GridItem, GridTrack, TrackCounts};
+use super::types::{GridItem, GridTrack, GridTrackKind, TrackCounts};
 use crate::CompactLength;
 use crate::compute::common::alignment::child_first_baseline;
 use crate::geometry::{AbstractAxis, Line, Size};
@@ -419,6 +419,12 @@ fn initialize_track_sizes(
     axis_inner_node_size: Option<f32>,
 ) {
     for track in axis_tracks.iter_mut() {
+        // Percentages in a gap are zero as long as the size of the container is not known
+        let axis_inner_node_size = match track.kind {
+            GridTrackKind::Gutter => axis_inner_node_size.or(Some(0.0)),
+            GridTrackKind::Track => axis_inner_node_size,
+        };
+
         // For each track, if the track’s min track sizing function is:
         // - A fixed sizing function
         //     Resolve to an absolute length and use that size as the track’s initial base size.

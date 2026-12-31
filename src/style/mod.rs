@@ -1399,6 +1399,10 @@ impl<S: CheapCloneStr> FlexboxItemStyle for Style<S> {
     fn align_self(&self) -> Option<AlignSelf> {
         self.align_self
     }
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        self.item_is_table
+    }
 }
 
 #[cfg(feature = "flexbox")]
@@ -1418,6 +1422,14 @@ impl<T: FlexboxItemStyle> FlexboxItemStyle for &'_ T {
     #[inline(always)]
     fn align_self(&self) -> Option<AlignSelf> {
         (*self).align_self()
+    }
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        (*self).is_table()
+    }
+    #[inline(always)]
+    fn is_collapsed(&self) -> bool {
+        (*self).is_collapsed()
     }
 }
 

@@ -229,8 +229,8 @@ pub(crate) fn resolve_limit(
 /// width. An automatic height is not limited, but no maximum counts if the content is the minimum. The other
 /// sizing keywords do not limit it, except for `stretch`, which the parent turns into a known dimension.
 ///
-/// In [`SizingMode::ContentSize`] the parent applies the limits to what the box returns. A length must not limit
-/// the content before a keyword for the size of that content does.
+/// In [`SizingMode::ContentSize`] the parent applies the limits to what the box returns. The flex base size is not
+/// limited, and a length must not limit the content before a keyword for the size of that content does.
 #[inline(always)]
 pub fn own_limits(
     sizing_mode: SizingMode,
@@ -241,8 +241,7 @@ pub fn own_limits(
 ) -> (Size<Option<f32>>, Size<Option<f32>>) {
     match sizing_mode {
         SizingMode::InherentSize => (min_size, max_size),
-        SizingMode::ContentSize if KeywordLimits::applies_to(style) => (Size::NONE, Size::NONE),
-        SizingMode::ContentSize => (min_size, max_size),
+        SizingMode::ContentSize => (Size::NONE, Size::NONE),
         SizingMode::KeywordLimited => {
             let is_unknown = known_dimensions.height.is_none();
             let has_max = is_unknown && !is_content_limit(style.min_size().height);
