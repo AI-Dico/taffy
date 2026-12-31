@@ -1,6 +1,6 @@
 //! Computes size using styles and measure functions
 
-use super::common::sizing_keyword::own_limits;
+use super::common::sizing_keyword::{own_limits, transfer_limit};
 use crate::geometry::Size;
 #[cfg(feature = "content_size")]
 use crate::geometry::{Point, Rect};
@@ -44,16 +44,15 @@ where
         SizingMode::ContentSize => (Size::NONE, Size::NONE, Size::NONE, None),
         SizingMode::InherentSize | SizingMode::KeywordLimited => {
             let aspect_ratio = style.aspect_ratio();
+            let specified_size = style.size().maybe_resolve(parent_size, &resolve_calc_value);
             let style_size = if sizing_mode == SizingMode::InherentSize {
-                style.size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment)
+                specified_size.maybe_add(box_sizing_adjustment)
             } else {
                 Size::NONE
             };
-            let style_min_size = style
-                .min_size()
-                .maybe_resolve(parent_size, &resolve_calc_value)
-                .maybe_apply_aspect_ratio(aspect_ratio)
-                .maybe_add(box_sizing_adjustment);
+            let style_min_size = style.min_size().maybe_resolve(parent_size, &resolve_calc_value);
+            let style_min_size =
+                transfer_limit(style_min_size, aspect_ratio, specified_size).maybe_add(box_sizing_adjustment);
             let style_max_size =
                 style.max_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
             let (min_size, max_size) = own_limits(sizing_mode, known_dimensions, style, style_min_size, style_max_size);

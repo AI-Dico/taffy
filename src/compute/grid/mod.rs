@@ -3,7 +3,7 @@
 use super::common::aspect_ratio::{ContainerRatio, transfer_maximum};
 #[cfg(feature = "content_size")]
 use super::common::scrollable_overflow::{ScrollableOverflowContainer, finalize_scrollable_overflow};
-use super::common::sizing_keyword::{KeywordLimits, own_limits};
+use super::common::sizing_keyword::{KeywordLimits, own_limits, transfer_limit};
 use crate::geometry::{AbsoluteAxis, AbstractAxis, InBothAbsAxis};
 use crate::geometry::{Line, Point, Rect, Size};
 use crate::style::{AlignContent, AlignItems, AvailableSpace, Contain, ContainingBlockClaims, Overflow};
@@ -131,11 +131,9 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
 
-    let min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let style_size = style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = style.min_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = transfer_limit(min_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
     let max_size = style.max_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
     let max_size =
         transfer_maximum(max_size, aspect_ratio, known_dimensions.width.is_none() && style.size().width.is_auto())

@@ -29,8 +29,8 @@ use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
 use super::common::sizing_keyword::{
-    KeywordLimits, SizingKeywordResolution, own_limits, resolve_fit_content_limits, resolve_limit,
-    resolve_sizing_keyword,
+    KeywordLimits, SizingKeywordResolution, is_content_limit, own_limits, resolve_fit_content_limits, resolve_limit,
+    resolve_sizing_keyword, transfer_limit,
 };
 
 /// The intermediate results of a flexbox calculation for a single item
@@ -55,6 +55,8 @@ struct FlexItem {
     max_size: Size<Option<f32>>,
     /// Whether `min_size` and `max_size` leave out sizing keywords until [`resolve_keyword_limits`] sets them
     has_keyword_limits: bool,
+    /// Whether `min_size` or `max_size` has a sizing keyword for the size of the content
+    has_content_limit: Size<bool>,
     /// Whether the item can be measured without the parent size. Nested items with such limits would take
     /// exponential time if they were measured in more ways than their caches hold.
     ignores_parent_size: bool,
@@ -161,6 +163,13 @@ impl FlexItem {
     /// Transfer a size that is known in only one axis through the aspect ratio
     fn transfer(&self, size: Size<Option<f32>>) -> Size<Option<f32>> {
         size.maybe_sub(self.ratio_inset).maybe_apply_aspect_ratio(self.aspect_ratio).maybe_add(self.ratio_inset)
+    }
+
+    /// A minimum or maximum size with what the aspect ratio transfers to an axis in which the size is automatic
+    fn transfer_limit(&self, limit: Size<Option<f32>>) -> Size<Option<f32>> {
+        // The size of the content, which a sizing keyword limits the box to, includes the transferred limits
+        let size = self.specified_size.zip_map(self.has_content_limit, |size, is_limited| size.filter(|_| !is_limited));
+        transfer_limit(limit.maybe_sub(self.ratio_inset), self.aspect_ratio, size).maybe_add(self.ratio_inset)
     }
 
     /// Returns true if the item is a <https://www.w3.org/TR/css-overflow-3/#scroll-container>
@@ -320,11 +329,9 @@ pub fn compute_flexbox_layout(
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_sum } else { Size::ZERO };
 
-    let min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let style_size = style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = style.min_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = transfer_limit(min_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
     let max_size = style.max_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
     let max_size =
         transfer_maximum(max_size, aspect_ratio, known_dimensions.width.is_none() && style.size().width.is_auto())
@@ -843,11 +850,9 @@ fn compute_constants(
     let container_size = Size::ZERO.with_main(dir, node_outer_size.main(dir).unwrap_or(0.0));
     let inner_container_size = Size::ZERO.with_main(dir, node_inner_size.main(dir).unwrap_or(0.0));
 
-    let min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let style_size = style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = style.min_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let min_size = transfer_limit(min_size, aspect_ratio, style_size).maybe_add(box_sizing_adjustment);
     let max_size = style.max_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
     let max_size =
         transfer_maximum(max_size, aspect_ratio, known_dimensions.width.is_none() && style.size().width.is_auto())
@@ -974,6 +979,9 @@ fn generate_anonymous_flex_items(
                     .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
                     .maybe_add(box_sizing_adjustment),
                 has_keyword_limits,
+                has_content_limit: child_style
+                    .min_size()
+                    .zip_map(child_style.max_size(), |min, max| is_content_limit(min) || is_content_limit(max)),
                 ignores_parent_size: has_keyword_limits
                     && ![padding_style.left, padding_style.right, padding_style.top, padding_style.bottom]
                         .iter()
@@ -1214,8 +1222,8 @@ fn determine_flex_base_size(
         // Available space for child sizing (excluding the child's margins)
         // Min/max sizes transferred through the aspect ratio are taken into account here
         // https://github.com/w3c/csswg-drafts/issues/10997
-        let transferred_min_size = child.transfer(child.min_size);
-        let mut transferred_max_size = child.transfer(child.max_size);
+        let transferred_min_size = child.transfer_limit(child.min_size);
+        let mut transferred_max_size = child.transfer_limit(child.max_size);
         let child_min_cross = transferred_min_size.cross(dir);
         let child_max_cross = transferred_max_size.cross(dir);
 
@@ -1310,7 +1318,7 @@ fn determine_flex_base_size(
                 Size::MAX_CONTENT.with_main(dir, fit_space).with_cross(dir, cross_axis_available_space);
             let measure_inputs = (child_known_dimensions, child_parent_size, child_available_space);
             resolve_keyword_limits(tree, child, constants, dir.main_axis(), stretch_size, Some(measure_inputs));
-            transferred_max_size = child.transfer(child.max_size);
+            transferred_max_size = child.transfer_limit(child.max_size);
         }
 
         child.flex_basis = 'flex_basis: {
@@ -1995,8 +2003,8 @@ fn determine_container_main_size(
                                     // Clamp the definite cross size by the cross min/max sizes, as
                                     // `determine_flex_base_size` does: an item measured wider than its
                                     // max-width wraps onto fewer lines and under-reports its height.
-                                    let transferred_min_size = item.transfer(item.min_size);
-                                    let transferred_max_size = item.transfer(item.max_size);
+                                    let transferred_min_size = item.transfer_limit(item.min_size);
+                                    let transferred_max_size = item.transfer_limit(item.max_size);
                                     ckd.set_cross(
                                         dir,
                                         ckd.cross(dir).maybe_clamp(
@@ -2379,8 +2387,8 @@ fn determine_hypothetical_cross_size(
 
         // Sizes transferred through the aspect ratio clamp the hypothetical cross size
         // https://github.com/w3c/csswg-drafts/issues/10997
-        let transferred_min_cross = child.transfer(child.min_size).cross(constants.dir);
-        let transferred_max_cross = child.transfer(child.max_size).cross(constants.dir);
+        let transferred_min_cross = child.transfer_limit(child.min_size).cross(constants.dir);
+        let transferred_max_cross = child.transfer_limit(child.max_size).cross(constants.dir);
 
         // The aspect ratio gives an automatic cross size from the used main size. The automatic minimum size keeps
         // it as large as the content. The width of a column that depends on its content comes before the main sizes.

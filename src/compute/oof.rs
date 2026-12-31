@@ -23,7 +23,7 @@ use crate::{AxisStaticEdge, BoxSizing, Direction};
 use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
-use super::common::sizing_keyword::{KeywordLimits, resolve_absolute_sizing_keywords};
+use super::common::sizing_keyword::{KeywordLimits, resolve_absolute_sizing_keywords, transfer_limit};
 
 /// Resolve the final static offset of an out-of-flow box from its static position, given the
 /// box's final size and resolved margins.
@@ -564,22 +564,15 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
 
     // Compute known dimensions from min/max/inherent size styles
     let size_style = child_style.size();
-    let style_size = size_style
-        .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
-    let mut min_size = child_style
-        .min_size()
-        .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
+    let specified_size = size_style.maybe_resolve(area_size, |val, basis| tree.calc(val, basis));
+    let style_size = specified_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
+    let min_size = child_style.min_size().maybe_resolve(area_size, |val, basis| tree.calc(val, basis));
+    let mut min_size = transfer_limit(min_size, aspect_ratio, specified_size)
         .maybe_add(box_sizing_adjustment)
         .or(padding_border_sum.map(Some))
         .maybe_max(padding_border_sum);
-    let mut max_size = child_style
-        .max_size()
-        .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let max_size = child_style.max_size().maybe_resolve(area_size, |val, basis| tree.calc(val, basis));
+    let mut max_size = transfer_limit(max_size, aspect_ratio, specified_size).maybe_add(box_sizing_adjustment);
     let mut known_dimensions = style_size.maybe_clamp(min_size, max_size);
 
     let is_replaced = child_style.is_replaced();

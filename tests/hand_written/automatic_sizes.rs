@@ -48,6 +48,28 @@ fn ratio_gives_a_container_its_height() {
 }
 
 #[test]
+fn limits_are_not_transferred_to_an_axis_with_a_size() {
+    let item = Style { aspect_ratio: Some(2.0), flex_shrink: 0.0, ..block() };
+    let items = [
+        (Style { max_size: Size { width: length(50.0), height: auto() }, ..item.clone() }, size(40.0, 40.0)),
+        (Style { min_size: Size { width: length(30.0), height: auto() }, ..item.clone() }, size(40.0, 10.0)),
+        (Style { max_size: Size { width: auto(), height: length(30.0) }, ..item.clone() }, size(100.0, 20.0)),
+        (Style { min_size: Size { width: auto(), height: length(30.0) }, ..item }, size(20.0, 40.0)),
+    ];
+    for (item, wanted) in items {
+        let item = Style { size: wanted.map(length), ..item };
+        for display in [Display::Flex, Display::Grid, Display::Block] {
+            let container = Style { display, align_items: AlignItems::START, ..Default::default() };
+            assert_eq!(sizes(container, item.clone(), 200.0).1, wanted, "{display:?} {item:?}");
+        }
+        let mut taffy = new_test_tree();
+        let root = taffy.new_leaf(item).unwrap();
+        taffy.compute_layout(root, Size { width: length(300.0), height: length(300.0) }).unwrap();
+        assert_eq!(taffy.layout(root).unwrap().size, wanted);
+    }
+}
+
+#[test]
 fn ratio_gives_a_column_item_its_height_from_its_fit_content_width() {
     let column = Style { flex_direction: FlexDirection::Column, align_items: AlignItems::CENTER, ..Default::default() };
     let min_size = Size { width: auto(), height: length(50.0) };
