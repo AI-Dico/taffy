@@ -14,6 +14,7 @@ use super::track_sizing::{
 use super::types::{GridAreasMap, GridItem, GridTrack, NamedLineResolver, OriginZeroLine, TrackCounts};
 use super::{
     DetailedGridTracksInfo, GridContainerConstants, GridLineNames, MAX_GRID_TRACKS, compute_container_constants,
+    compute_with_container_ratio,
 };
 use crate::compute::common::alignment::child_first_baseline;
 #[cfg(feature = "content_size")]
@@ -1046,6 +1047,15 @@ fn intrinsic_auto_repeat_track_sizes<Tree: LayoutGridContainer>(
 
 /// Grid Lanes layout algorithm
 pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
+    tree: &mut Tree,
+    node: NodeId,
+    inputs: LayoutInput,
+) -> LayoutOutput {
+    compute_with_container_ratio(tree, node, inputs, compute_grid_lanes_layout_without_ratio)
+}
+
+/// Lay out a grid lanes container whose aspect ratio (if any) has been applied to `inputs`
+fn compute_grid_lanes_layout_without_ratio<Tree: LayoutGridContainer>(
     tree: &mut Tree,
     node: NodeId,
     inputs: LayoutInput,

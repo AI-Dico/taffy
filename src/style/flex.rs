@@ -73,6 +73,19 @@ pub trait FlexboxItemStyle: CoreStyle {
     fn align_self(&self) -> Option<AlignSelf> {
         Style::<Self::CustomIdent>::DEFAULT.align_self
     }
+
+    /// Whether this item is a table, which is never smaller than its content
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        false
+    }
+
+    /// Whether this item is a [collapsed flex item](https://www.w3.org/TR/css-flexbox-1/#visibility-collapse)
+    /// (`visibility: collapse`)
+    #[inline(always)]
+    fn is_collapsed(&self) -> bool {
+        false
+    }
 }
 
 use crate::geometry::AbsoluteAxis;

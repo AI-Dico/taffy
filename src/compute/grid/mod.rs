@@ -1,8 +1,9 @@
 //! This module is a partial implementation of the CSS Grid Level 1 specification
 //! <https://www.w3.org/TR/css-grid-1>
+use super::common::aspect_ratio::{ContainerRatio, transfer_maximum};
 #[cfg(feature = "content_size")]
 use super::common::scrollable_overflow::{ScrollableOverflowContainer, finalize_scrollable_overflow};
-use super::common::sizing_keyword::own_limits;
+use super::common::sizing_keyword::{KeywordLimits, own_limits};
 use crate::geometry::{AbsoluteAxis, AbstractAxis, InBothAbsAxis};
 use crate::geometry::{Line, Point, Rect, Size};
 use crate::style::{AlignContent, AlignItems, AvailableSpace, Contain, ContainingBlockClaims, Overflow};
@@ -135,18 +136,19 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
-    let (min_size, max_size) = own_limits(inputs.sizing_mode, known_dimensions, style, min_size, max_size);
+    let max_size = style.max_size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis));
+    let max_size =
+        transfer_maximum(max_size, aspect_ratio, known_dimensions.width.is_none() && style.size().width.is_auto())
+            .maybe_add(box_sizing_adjustment);
+    // Tables resolve sizing keywords in their limits themselves, so they also apply them
+    let (min_size, max_size) =
+        if style.is_table() && inputs.sizing_mode == SizingMode::ContentSize && !KeywordLimits::applies_to(style) {
+            (min_size, max_size)
+        } else {
+            own_limits(inputs.sizing_mode, known_dimensions, style, min_size, max_size)
+        };
     let preferred_size = if inputs.sizing_mode == SizingMode::InherentSize {
-        style
-            .size()
-            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(style.aspect_ratio())
-            .maybe_add(box_sizing_adjustment)
+        style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis)).maybe_add(box_sizing_adjustment)
     } else {
         Size::NONE
     };
@@ -422,6 +424,38 @@ fn update_item_contributions(
 ///   - Track (row/column) sizing (`size_grid`)
 ///   - Alignment & Final item placement (`position_grid`)
 pub fn compute_grid_layout<Tree: LayoutGridContainer>(
+    tree: &mut Tree,
+    node: NodeId,
+    inputs: LayoutInput,
+) -> LayoutOutput {
+    compute_with_container_ratio(tree, node, inputs, compute_grid_layout_without_ratio)
+}
+
+/// Apply the aspect ratio of a grid container (if any) to `inputs`, then run `layout` with them
+fn compute_with_container_ratio<Tree: LayoutGridContainer>(
+    tree: &mut Tree,
+    node: NodeId,
+    mut inputs: LayoutInput,
+    layout: impl Fn(&mut Tree, NodeId, LayoutInput) -> LayoutOutput,
+) -> LayoutOutput {
+    let style = tree.get_grid_container_style(node);
+    if style.aspect_ratio().is_some() {
+        let constants = compute_container_constants(tree, &style, inputs);
+        let ratio = ContainerRatio::new(&style, inputs.sizing_mode, constants.padding_border_size);
+        drop(style);
+        if let (Some(ratio), false) = (ratio, constants.outer_node_size.both_axis_defined()) {
+            inputs.known_dimensions = constants.outer_node_size;
+            let (min_size, max_size) = (constants.min_size, constants.max_size);
+            ratio.apply(tree, &mut inputs, min_size, max_size, |tree, inputs| layout(tree, node, inputs));
+        }
+    } else {
+        drop(style);
+    }
+    layout(tree, node, inputs)
+}
+
+/// Lay out a grid container whose aspect ratio (if any) has been applied to `inputs`
+fn compute_grid_layout_without_ratio<Tree: LayoutGridContainer>(
     tree: &mut Tree,
     node: NodeId,
     inputs: LayoutInput,
